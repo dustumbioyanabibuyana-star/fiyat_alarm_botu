@@ -739,6 +739,21 @@ class PriceTrackerEngine:
             logger.info("Kullanıcı tarafından durduruldu (Ctrl+C). Fiyat Alarm Botu kapatılıyor.")
 
 
+class TerminalProgressHandler(logging.StreamHandler):
+    """
+    Stream handler that automatically wipes in-place carriage-return progress text
+    before emitting log records, preventing progress bar and log text from colliding.
+    """
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            if hasattr(self.stream, "isatty") and self.stream.isatty():
+                self.stream.write("\r" + " " * 95 + "\r")
+                self.stream.flush()
+        except Exception:
+            pass
+        super().emit(record)
+
+
 def setup_colored_logging(level: int = logging.INFO) -> None:
     """Configures high-visibility colored console logging with UTF-8 support."""
     # Ensure UTF-8 console output for Windows cmd
@@ -760,7 +775,7 @@ def setup_colored_logging(level: int = logging.INFO) -> None:
         if os.name == "nt":
             os.system("")
 
-    handler = logging.StreamHandler(sys.stdout)
+    handler = TerminalProgressHandler(sys.stdout)
     handler.setFormatter(ColoredConsoleFormatter())
 
     root_logger = logging.getLogger()
