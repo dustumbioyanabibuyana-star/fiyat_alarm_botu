@@ -180,11 +180,14 @@ class VatanScraper(BaseScraper):
         soup = BeautifulSoup(html, "html.parser")
         card_elements = soup.select(".product-list.product-list--list-page, .product-list")
 
-        # Deduplicate parent/child product-list elements if nested
+        # Exclude carousel/slider cards (e.g. top recommendation swipers) and nested elements
         cards = []
         for el in card_elements:
-            if not el.find_parent(class_="product-list"):
-                cards.append(el)
+            if el.find_parent(class_="product-list"):
+                continue
+            if el.find_parent(class_=lambda c: c and any(k in c for k in ["swiper", "carousel", "slider"])):
+                continue
+            cards.append(el)
 
         products: List[ParsedProduct] = []
 
@@ -233,7 +236,16 @@ class VatanScraper(BaseScraper):
                 )
             )
 
-        return products
+        # Deduplicate products by URL within the page, always preferring lower / campaign prices
+        deduped: Dict[str, ParsedProduct] = {}
+        for p in products:
+            if p.url not in deduped:
+                deduped[p.url] = p
+            else:
+                if p.effective_price < deduped[p.url].effective_price:
+                    deduped[p.url] = p
+
+        return list(deduped.values())
 
     def parse_product_page(self, html: str, url: str) -> Optional[ParsedProduct]:
         """

@@ -380,6 +380,7 @@ class PriceTrackerEngine:
         # Target Alerts (Sniping / Avcı Kuralları)
         self.target_alerts = config_data.get("target_alerts") or []
         self._alerted_targets = set()
+        self._cycle_seen_prices: Dict[str, float] = {}
 
         # Tracked targets
         self.categories = config_data.get("categories") or []
@@ -411,6 +412,15 @@ class PriceTrackerEngine:
 
         prod_category = category or (old_prod.get("category", "") if old_prod else "")
         url_lower = parsed.url.lower()
+
+        # Prevent flip-flopping across overlapping categories or carousel cards within the same cycle
+        if parsed.url in self._cycle_seen_prices:
+            prev_eff = self._cycle_seen_prices[parsed.url]
+            if parsed.effective_price >= prev_eff:
+                return
+
+        self._cycle_seen_prices[parsed.url] = parsed.effective_price
+
         if "teknosa.com" in url_lower:
             store_name = "Teknosa"
         elif "mediamarkt.com" in url_lower:
@@ -568,6 +578,7 @@ class PriceTrackerEngine:
         }
 
         was_baseline = self.is_baseline_run
+        self._cycle_seen_prices.clear()
 
         # 1. Category Listing Pages (Interleaved across Vatan, MediaMarkt, Teknosa, Amazon)
         interleaved_categories = self.interleave_targets(self.categories)
