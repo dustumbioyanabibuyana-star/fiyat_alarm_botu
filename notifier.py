@@ -140,14 +140,14 @@ class TelegramNotifier:
     @staticmethod
     def get_alert_tier(saving_tl: float, discount_pct: float) -> int:
         """
-        Determines the alert severity tier based on genuine discount percentage:
-        - Tier 3: Extreme Glitch / Massive Crash (>= 40% discount)
-        - Tier 2: Hot Deal (>= 15% discount OR (saving >= 5,000 TL and discount >= 12%))
-        - Tier 1: Standard Deal (all other qualifying drops, e.g. 5% - 15%)
+        Determines the alert severity tier:
+        - Tier 3: Extreme Glitch / Fiyat Hatası (>= 35% discount OR (saving >= 25,000 TL and discount >= 30%))
+        - Tier 2: Hot Deal / Sıcak Fırsat (>= 20% discount OR (saving >= 7,500 TL and discount >= 15%))
+        - Tier 1: Standard Deal / Gece İndirimi (all other qualifying drops, e.g. 5% - 19.9%)
         """
-        if discount_pct >= 40.0:
+        if discount_pct >= 35.0 or (saving_tl >= 25000.0 and discount_pct >= 30.0):
             return 3
-        if discount_pct >= 15.0 or (saving_tl >= 5000.0 and discount_pct >= 12.0):
+        if discount_pct >= 20.0 or (saving_tl >= 7500.0 and discount_pct >= 15.0):
             return 2
         return 1
 
@@ -161,6 +161,7 @@ class TelegramNotifier:
         """
         Constructs and sends a rich tiered price drop notification.
         Includes saving TL, discount percentage, campaign badges, and clickable HTML link.
+        Front-loads the discount percentage and provides clear visual distinction for price errors.
         """
         info = self._extract_product_info(product)
         title_escaped = html.escape(info["title"], quote=False)
@@ -182,26 +183,26 @@ class TelegramNotifier:
                 is_night_campaign = True
                 if not camp_str.startswith("🌙"):
                     camp_str = f"🌙 {camp_str}"
-                campaign_badge = f"<b>{html.escape(camp_str, quote=False)}</b>\n"
+                campaign_badge = f"<b>{html.escape(camp_str, quote=False)}</b>"
             else:
-                campaign_badge = f"🎁 <b>{html.escape(camp_str, quote=False)}</b>\n"
+                campaign_badge = f"🎁 <b>{html.escape(camp_str, quote=False)}</b>"
 
         # 1. Header & Urgency Banner
         if tier == 3:
             header_lines = [
-                f"🚨🚨🚨 <b>ÇILGIN İNDİRİM / FİYAT HATASI OLABİLİR! (%{discount_pct:.1f})</b> 🚨🚨🚨",
-                "⚡ <b>DİKKAT: STOK SANİYELER İÇİNDE BİTEBİLİR!</b> ⚡",
+                "🚨🚨🚨 <b>[FİYAT HATASI / GLITCH]</b> 🚨🚨🚨",
+                "⚡ <b>SANİYELER İÇİNDE BİTEBİLİR - HEMEN AL!</b>",
             ]
             if discount_pct >= 50.0:
                 header_lines.append("⚠️ <b>%50+ DEV İNDİRİM: FİYAT HATASI İHTİMALİ YÜKSEK!</b>")
         elif tier == 2:
             if is_night_campaign:
                 header_lines = [
-                    f"🔥🔥 <b>GECEYE ÖZEL SICAK FIRSAT! (%{discount_pct:.1f} İndirim)</b> 🔥🔥"
+                    f"🔥 <b>GECEYE ÖZEL SICAK FIRSAT! (%{discount_pct:.1f} İndirim)</b>"
                 ]
             else:
                 header_lines = [
-                    f"🔥🔥 <b>SICAK FIRSAT YAKALANDI! (%{discount_pct:.1f} İndirim)</b> 🔥🔥"
+                    f"🔥 <b>SICAK FIRSAT YAKALANDI! (%{discount_pct:.1f} İndirim)</b>"
                 ]
         else:
             if is_night_campaign:
@@ -214,40 +215,46 @@ class TelegramNotifier:
                 ]
 
         if is_lowest:
-            header_lines.append("🔥 <b>TARİHİ EN DÜŞÜK FİYAT REKORU!</b>")
+            if tier == 3:
+                header_lines.append("💥 <b>TARİHİ EN DÜŞÜK FİYAT REKORU!</b>")
+            elif tier == 2:
+                header_lines.append("⭐ <b>Tarihi Dip Fiyat Rekoru!</b>")
+            else:
+                header_lines.append("⭐ <b>Tarihi En Düşük Fiyat</b>")
 
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
+        badge_str = f" • {campaign_badge}" if campaign_badge else ""
 
-        # 2. Price formatting by tier (High visual contrast for split-second perception)
-        divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        # 2. Price formatting & Action button by tier
         if tier == 3:
             price_section = (
-                f"😱 <s>{self.format_price(old_price)}</s>  ➔  💥 <b>{self.format_price(new_price)}</b>\n"
-                f"🚀 <b>CEBİNİZDE KALAN: {self.format_price(saving_tl)} NAKİT!</b> (<b>%{discount_pct:.1f} İNDİRİM</b>)"
+                f"💳 <s>{self.format_price(old_price)}</s>  ➔  💥 <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
+                f"💰 <b>NAKİT KAZANÇ: {self.format_price(saving_tl)}!</b>"
             )
-            button_text = "⚡ KOŞ HEMEN AL / STOK BİTEBİLİR ⚡"
+            button_text = "⚡ KOŞ HEMEN AL / FİYAT HATASI ⚡"
         elif tier == 2:
             price_section = (
-                f"💰 <s>{self.format_price(old_price)}</s>  ➔  🔥 <b>{self.format_price(new_price)}</b>\n"
-                f"💸 <b>NET KAZANÇ: {self.format_price(saving_tl)}</b> (%{discount_pct:.1f} İndirim)"
+                f"💳 <s>{self.format_price(old_price)}</s>  ➔  🔥 <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
+                f"💰 <b>Net Kazanç: {self.format_price(saving_tl)}</b>"
             )
             button_text = "🔥 Fırsatı Yakala / Satın Al"
         else:
             price_section = (
-                f"💰 <s>{self.format_price(old_price)}</s>  ➔  🏷️ <b>{self.format_price(new_price)}</b>\n"
-                f"💵 <b>NET KAZANÇ: {self.format_price(saving_tl)}</b> (%{discount_pct:.1f} İndirim)"
+                f"💳 <s>{self.format_price(old_price)}</s>  ➔  <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
+                f"💰 <b>Tasarruf: {self.format_price(saving_tl)}</b>"
             )
-            button_text = "🛍️ Ürüne Git / Satın Al"
+            button_text = "🛍️ Ürünü İncele / Satın Al"
 
         header_str = "\n".join(header_lines)
-        badge_str = f" • {campaign_badge.strip()}" if campaign_badge else ""
+        product_line = f'📦 <b>(%{discount_pct:.1f})</b> <a href="{url}"><b>{title_escaped}</b></a>'
+        store_line = f"🏪 <b>{store}</b>{category_str}{badge_str}"
+
+        # Clean, modern mobile card layout without wrapping divider artifacts
         message = (
             f"{header_str}\n\n"
-            f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
-            f"🏪 <b>{store}</b>{category_str}{badge_str}\n\n"
-            f"{divider}\n"
-            f"{price_section}\n"
-            f"{divider}"
+            f"{product_line}\n"
+            f"{store_line}\n\n"
+            f"{price_section}"
         )
 
         reply_markup = {
@@ -264,15 +271,12 @@ class TelegramNotifier:
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
-        divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
         message = (
             "🆕 <b>YENİ ÜRÜN KEŞFEDİLDİ!</b>\n\n"
             f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
             f"🏪 <b>{store}</b>{category_str}\n\n"
-            f"{divider}\n"
-            f"🏷️ <b>Fiyat: {self.format_price(info['current_price'])}</b>\n"
-            f"{divider}"
+            f"💳 <b>Fiyat: {self.format_price(info['current_price'])}</b>"
         )
 
         reply_markup = {
@@ -289,15 +293,12 @@ class TelegramNotifier:
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
-        divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
         message = (
             "🔔 <b>STOK GELDİ! (Tekrar Satışta)</b>\n\n"
             f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
             f"🏪 <b>{store}</b>{category_str}\n\n"
-            f"{divider}\n"
-            f"🏷️ <b>Fiyat: {self.format_price(info['current_price'])}</b>\n"
-            f"{divider}"
+            f"💳 <b>Fiyat: {self.format_price(info['current_price'])}</b>"
         )
 
         reply_markup = {

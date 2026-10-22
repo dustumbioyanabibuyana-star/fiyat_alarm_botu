@@ -200,7 +200,10 @@ class TestSendPriceDrop:
         text = payload["text"]
         markup = payload["reply_markup"]
         assert "FİYAT DÜŞTÜ" in text
-        assert markup["inline_keyboard"][0][0]["text"] == "🛍️ Ürüne Git / Satın Al"
+        assert "(%8.0)" in text
+        assert "9.200 TL" in text
+        assert "10.000 TL" in text
+        assert "🛍️ Ürünü İncele / Satın Al" in markup["inline_keyboard"][0][0]["text"]
 
     def test_send_price_drop_tier2_hot_deal(self, notifier, mock_session, sample_product):
         # 20,000 -> 16,000 (4,000 TL drop, 20% -> Tier 2)
@@ -210,6 +213,7 @@ class TestSendPriceDrop:
         text = payload["text"]
         markup = payload["reply_markup"]
         assert "SICAK FIRSAT" in text
+        assert "(%20.0)" in text
         assert "🔥 Fırsatı Yakala" in markup["inline_keyboard"][0][0]["text"]
 
     def test_send_price_drop_tier3_critical_glitch(self, notifier, mock_session, sample_product):
@@ -219,7 +223,8 @@ class TestSendPriceDrop:
         payload = mock_session.post.call_args[1]["json"]
         text = payload["text"]
         markup = payload["reply_markup"]
-        assert "ÇILGIN İNDİRİM" in text or "FİYAT HATASI" in text
+        assert "FİYAT HATASI" in text
+        assert "SANİYELER İÇİNDE BİTEBİLİR" in text
         assert "KOŞ HEMEN AL" in markup["inline_keyboard"][0][0]["text"]
 
     def test_night_campaign_does_not_trigger_false_glitch_alert(self, notifier, mock_session, sample_product):
@@ -232,7 +237,7 @@ class TestSendPriceDrop:
         markup = payload["reply_markup"]
         assert "FİYAT HATASI" not in text
         assert "GECEYE ÖZEL İNDİRİM" in text
-        assert markup["inline_keyboard"][0][0]["text"] == "🛍️ Ürüne Git / Satın Al"
+        assert "🛍️ Ürünü İncele / Satın Al" in markup["inline_keyboard"][0][0]["text"]
 
     def test_night_campaign_tier2_hot_deal(self, notifier, mock_session, sample_product):
         # User case: 82,489 -> 70,115 (12,374 TL drop, 15% with night campaign)
@@ -290,3 +295,13 @@ class TestSendTestMessage:
         text = payload["text"]
         assert "Fiyat Alarm Botu" in text
         assert "başarıyla" in text or "aktif" in text.lower()
+
+    def test_send_startup_alert(self, notifier, mock_session):
+        success = notifier.send_startup_alert(product_count=630, interval_seconds=180)
+        assert success is True
+
+        payload = mock_session.post.call_args[1]["json"]
+        text = payload["text"]
+        assert "FİYAT ALARM BOTU BAŞLATILDI" in text
+        assert "630 Ürün" in text
+        assert "3 dakika" in text
