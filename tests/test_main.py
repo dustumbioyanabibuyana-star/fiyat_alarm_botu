@@ -537,3 +537,214 @@ class TestCliArgs:
         assert args.single_run is True
         assert args.config == "custom.yaml"
         assert args.db == "custom.db"
+
+
+class TestColoredConsoleFormatter:
+    """Tests colored log formatter styling and highlights."""
+
+    def test_price_drop_highlighted_in_bold_green(self):
+        import logging
+        from fiyat_alarm_botu.main import ColoredConsoleFormatter
+
+        formatter = ColoredConsoleFormatter(use_color=True)
+        record = logging.LogRecord(
+            name="test",
+            level=logging.INFO,
+            pathname="main.py",
+            lineno=10,
+            msg="[FİYAT DÜŞTÜ] ASUS RTX 5070 Ti: 45.000 TL -> 39.999 TL (-5.001 TL)",
+            args=(),
+            exc_info=None,
+        )
+        formatted = formatter.format(record)
+        # Must contain ANSI bright green \033[92m and bold \033[1m
+        assert "\033[92m" in formatted
+        assert "\033[1m" in formatted
+        assert ">>> [FİYAT DÜŞTÜ]" in formatted
+
+    def test_store_tags_highlighted(self):
+        import logging
+        from fiyat_alarm_botu.main import ColoredConsoleFormatter
+
+        formatter = ColoredConsoleFormatter(use_color=True)
+        for tag, expected_color in [
+            ("[Vatan]", "\033[96m"),
+            ("[Amazon]", "\033[93m"),
+            ("[MediaMarkt]", "\033[91m"),
+            ("[Teknosa]", "\033[95m"),
+        ]:
+            record = logging.LogRecord(
+                name="test",
+                level=logging.INFO,
+                pathname="main.py",
+                lineno=10,
+                msg=f"{tag} Kategori taranıyor...",
+                args=(),
+                exc_info=None,
+            )
+            formatted = formatter.format(record)
+            assert expected_color in formatted, f"Color {expected_color} missing for {tag}"
+
+    def test_uncolored_when_color_disabled(self):
+        import logging
+        from fiyat_alarm_botu.main import ColoredConsoleFormatter
+
+        formatter = ColoredConsoleFormatter(use_color=False)
+        record = logging.LogRecord(
+            name="test",
+            level=logging.INFO,
+            pathname="main.py",
+            lineno=10,
+            msg="[FİYAT DÜŞTÜ] Test Product: 1000 TL -> 800 TL",
+            args=(),
+            exc_info=None,
+        )
+        formatted = formatter.format(record)
+        assert "\033[" not in formatted
+        assert "[INFO]" in formatted
+        assert "[FİYAT DÜŞTÜ]" in formatted
+
+
+class TestConsoleDashboard:
+    """Tests live single-line progress dashboard."""
+
+    def test_dashboard_interactive_and_non_interactive(self):
+        from fiyat_alarm_botu.main import ConsoleDashboard
+
+        d_non = ConsoleDashboard(is_interactive=False)
+        assert d_non.is_interactive is False
+
+        d_inter = ConsoleDashboard(is_interactive=True)
+        assert d_inter.is_interactive is True
+
+    def test_update_progress_and_clear(self, capsys):
+        from fiyat_alarm_botu.main import ConsoleDashboard
+
+        d = ConsoleDashboard(is_interactive=True)
+        d.update_progress("Amazon", "Oyuncu Monitörü", 15, 30, 630)
+        out = capsys.readouterr().out
+        assert "Amazon" in out
+        assert "%50" in out
+        assert "Oyuncu Monitörü" in out
+
+        d.clear_progress()
+        out_cleared = capsys.readouterr().out
+        assert "\r" in out_cleared
+
+    def test_log_price_drop_and_restock(self, capsys):
+        from fiyat_alarm_botu.main import ConsoleDashboard
+
+        d = ConsoleDashboard(is_interactive=True)
+        d.log_price_drop(
+            title="MSI RTX 5080",
+            store="Vatan Bilgisayar",
+            old_price=60000.0,
+            new_price=52000.0,
+            saving=8000.0,
+            pct=13.3,
+            url="https://vatanbilgisayar.com/msi-rtx-5080.html",
+        )
+        out = capsys.readouterr().out
+        assert "MSI RTX 5080" in out
+        assert "52,000.00 TL" in out
+        assert "%13.3" in out
+
+        d.log_restock(
+            title="AMD Ryzen 7 7800X3D",
+            store="Amazon",
+            price=18500.0,
+            url="https://amazon.com.tr/dp/...",
+        )
+        out_restock = capsys.readouterr().out
+        assert "AMD Ryzen 7 7800X3D" in out_restock
+        assert "18,500.00 TL" in out_restock
+
+    def test_countdown_non_interactive(self):
+        from unittest.mock import patch
+        from fiyat_alarm_botu.main import ConsoleDashboard
+
+        d = ConsoleDashboard(is_interactive=False)
+        with patch("time.sleep") as mock_sleep:
+            d.countdown(5)
+            mock_sleep.assert_called_once_with(5)
+
+
+class TestHybridPeerAndTargetAlerts:
+    """Tests for peer benchmark glitch detection and user-defined target sniping alerts."""
+
+    def test_peer_glitch_detected_on_new_product_and_alerts_as_price_drop(self, temp_config_file, temp_db):
+        """
+        When a new product (e.g. RTX 5090 at 200k TL) is discovered with zero price history,
+        the bot benchmarks it against existing RTX 5090s in DB (at 400k TL) and triggers
+        an immediate Tier 3 Fiyat Hatası price drop notification.
+        """
+        # Pre-seed an existing RTX 5090 in DB at 400.000 TL
+        temp_db.upsert_product(
+            url="https://www.vatanbilgisayar.com/rtx-5090-asus.html",
+            title="ASUS ROG Strix GeForce RTX 5090 32GB",
+            store="Vatan Bilgisayar",
+            normal_price=400000.0,
+            campaign_price=None,
+            campaign_name=None,
+            is_in_stock=True,
+        )
+
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False  # Normal monitoring mode
+
+        # New RTX 5090 listing appears at 200.000 TL (50% below peer benchmark)
+        new_glitch_5090 = ParsedProduct(
+            url="https://www.vatanbilgisayar.com/rtx-5090-msi-glitch.html",
+            title="MSI GeForce RTX 5090 Gaming X 32GB",
+            normal_price=200000.0,
+            is_in_stock=True,
+        )
+
+        with patch.object(engine.scraper, "fetch_html", return_value="<html>mock</html>"), \
+             patch.object(engine.scraper, "parse_category_page", return_value=[new_glitch_5090]), \
+             patch.object(engine.scraper, "parse_product_page", return_value=None), \
+             patch.object(engine.notifier, "send_price_drop") as mock_send_drop, \
+             patch("time.sleep"):
+
+            stats = engine.run_cycle()
+
+            # send_price_drop should be triggered with old_price=400000.0, new_price=200000.0
+            mock_send_drop.assert_called_once()
+            call_kwargs = mock_send_drop.call_args[1]
+            assert call_kwargs["old_price"] == 400000.0
+            assert call_kwargs["new_price"] == 200000.0
+            assert call_kwargs["is_lowest"] is True
+            assert stats["price_drops"] == 1
+
+    def test_target_alert_hit_triggers_instant_notification(self, temp_config_file, temp_db):
+        """
+        When a product matches a target rule (e.g. 5090 <= 250.000 TL),
+        send_target_hit is called immediately.
+        """
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.target_alerts = [
+            {"keyword": "5090", "max_price": 250000.0, "label": "RTX 5090 Avı"}
+        ]
+
+        product_5090 = ParsedProduct(
+            url="https://www.vatanbilgisayar.com/rtx-5090-deal.html",
+            title="MSI GeForce RTX 5090 Ventus 32GB",
+            normal_price=210000.0,
+            is_in_stock=True,
+        )
+
+        with patch.object(engine.scraper, "fetch_html", return_value="<html>mock</html>"), \
+             patch.object(engine.scraper, "parse_category_page", return_value=[product_5090]), \
+             patch.object(engine.scraper, "parse_product_page", return_value=None), \
+             patch.object(engine.notifier, "send_target_hit") as mock_send_target, \
+             patch("time.sleep"):
+
+            engine.run_cycle()
+
+            mock_send_target.assert_called_once()
+            rule_passed = mock_send_target.call_args[0][1]
+            assert rule_passed["keyword"] == "5090"
+            assert rule_passed["max_price"] == 250000.0
+
+
+

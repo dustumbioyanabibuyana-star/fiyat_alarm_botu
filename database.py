@@ -4,9 +4,39 @@ Handles storage of products, price history, lowest price tracking, and price dro
 """
 
 import os
+import re
 import sqlite3
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Any
+
+
+def extract_model_token(title: str) -> Optional[str]:
+    """
+    Extracts a representative hardware model token from product title for peer benchmarking.
+    Prioritizes high-value GPUs first, then enthusiast CPUs.
+    Examples:
+        'MSI GeForce RTX 5090 SUPRIM LIQUID 32GB' -> 'RTX 5090'
+        'ASUS ROG Strix RTX 4080 Super 16GB' -> 'RTX 4080 SUPER'
+        'AMD Ryzen 7 7800X3D 4.2GHz' -> '7800X3D'
+    """
+    patterns = [
+        # RTX 50xx series
+        r'\b(RTX\s*5090|RTX\s*5080|RTX\s*5070\s*TI|RTX\s*5070|RTX\s*5060\s*TI|RTX\s*5060)\b',
+        # RTX 40xx series
+        r'\b(RTX\s*4090|RTX\s*4080\s*SUPER|RTX\s*4080|RTX\s*4070\s*TI\s*SUPER|RTX\s*4070\s*TI|RTX\s*4070\s*SUPER|RTX\s*4070|RTX\s*4060\s*TI|RTX\s*4060)\b',
+        # Radeon RX 7xxx series
+        r'\b(RX\s*7900\s*XTX|RX\s*7900\s*XT|RX\s*7800\s*XT|RX\s*7700\s*XT|RX\s*7600\s*XT|RX\s*7600)\b',
+        # AMD X3D / Ryzen processors
+        r'\b(9800X3D|7800X3D|7950X3D|7900X3D|9950X|9900X|9700X|7700X|7600X)\b',
+        # Intel Core processors
+        r'\b(14900KS|14900KF|14900K|14700KF|14700K|14600KF|14600K|13900KS|13900KF|13900K|13700KF|13700K)\b',
+    ]
+    title_upper = title.upper()
+    for pat in patterns:
+        m = re.search(pat, title_upper, re.IGNORECASE)
+        if m:
+            return " ".join(m.group(1).upper().split())
+    return None
 
 
 class Database:
@@ -208,3 +238,53 @@ class Database:
             updated_row = dict(cursor.fetchone())
 
         return (updated_row, is_new_product, is_price_drop)
+
+    def find_peer_benchmark(
+        self,
+        title: str,
+        exclude_url: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Finds the lowest price among existing products in database sharing the same hardware model.
+        Used to detect severe below-market pricing on newly listed products (Zero History Price Errors).
+        """
+        model_key = extract_model_token(title)
+        if not model_key:
+            return None
+
+        # Prepare SQL LIKE pattern (e.g., '%RTX%5090%')
+        words = model_key.split()
+        sql_like = "%" + "%".join(words) + "%"
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if exclude_url:
+                cursor.execute("""
+                    SELECT current_price, lowest_price
+                    FROM products
+                    WHERE UPPER(title) LIKE UPPER(?) AND url != ? AND current_price > 0
+                """, (sql_like, exclude_url))
+            else:
+                cursor.execute("""
+                    SELECT current_price, lowest_price
+                    FROM products
+                    WHERE UPPER(title) LIKE UPPER(?) AND current_price > 0
+                """, (sql_like,))
+
+            rows = cursor.fetchall()
+            if not rows:
+                return None
+
+            prices = [float(r["current_price"]) for r in rows if r["current_price"] and float(r["current_price"]) > 0]
+            if not prices:
+                return None
+
+            min_price = min(prices)
+            avg_price = sum(prices) / len(prices)
+
+            return {
+                "model_key": model_key,
+                "count": len(prices),
+                "min_price": min_price,
+                "avg_price": avg_price,
+            }

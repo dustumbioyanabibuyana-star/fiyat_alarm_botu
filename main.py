@@ -377,6 +377,10 @@ class PriceTrackerEngine:
         self.notify_on_new_product = bool(settings.get("notify_on_new_product", False))
         self.notify_on_restock_categories = bool(settings.get("notify_on_restock_categories", False))
 
+        # Target Alerts (Sniping / Avcı Kuralları)
+        self.target_alerts = config_data.get("target_alerts") or []
+        self._alerted_targets = set()
+
         # Tracked targets
         self.categories = config_data.get("categories") or []
         self.products = config_data.get("products") or []
@@ -428,14 +432,54 @@ class PriceTrackerEngine:
         )
         stats["scanned_products"] += 1
 
+        # 0. Check User-Defined Target / Sniping Alerts
+        if self.target_alerts and parsed.effective_price > 0 and parsed.is_in_stock:
+            title_lower = parsed.title.lower()
+            for rule in self.target_alerts:
+                kw = str(rule.get("keyword", "")).strip().lower()
+                max_price = float(rule.get("max_price", 0.0))
+                if kw and kw in title_lower and parsed.effective_price <= max_price:
+                    target_key = (parsed.url, kw)
+                    if target_key not in self._alerted_targets:
+                        self._alerted_targets.add(target_key)
+                        self.notifier.send_target_hit(updated_row, rule)
+
         if is_new:
             stats["new_products"] += 1
             if self.is_baseline_run:
                 logger.debug(f"[Taban Fiyat] {parsed.title} ({parsed.effective_price} TL)")
             else:
-                logger.info(f"[Yeni Ürün Taban Kaydı] {parsed.title} ({parsed.effective_price} TL)")
-                if self.notify_on_new_product:
-                    self.notifier.send_new_product(updated_row)
+                # Check for Peer Price Glitch (Emsal Fiyat Hatası)
+                # If a newly listed item is >= 35% cheaper than the cheapest peer in DB
+                peer = self.db.find_peer_benchmark(parsed.title, exclude_url=parsed.url)
+                if peer and peer["min_price"] > 0 and parsed.effective_price <= 0.65 * peer["min_price"]:
+                    old_peer_price = peer["min_price"]
+                    saving_tl = old_peer_price - parsed.effective_price
+                    discount_pct = (saving_tl / old_peer_price * 100.0)
+                    logger.info(
+                        f"[EMSAL FİYAT HATASI] {parsed.title}: Emsal {old_peer_price:,.2f} TL -> Yeni {parsed.effective_price:,.2f} TL "
+                        f"(-{saving_tl:,.2f} TL | %{discount_pct:.1f})"
+                    )
+                    self.ui.log_price_drop(
+                        title=f"[FİYAT HATASI / YENİ] {parsed.title}",
+                        store=store_name,
+                        old_price=old_peer_price,
+                        new_price=parsed.effective_price,
+                        saving=saving_tl,
+                        pct=discount_pct,
+                        url=parsed.url,
+                    )
+                    self.notifier.send_price_drop(
+                        updated_row,
+                        old_price=old_peer_price,
+                        new_price=parsed.effective_price,
+                        is_lowest=True,
+                    )
+                    stats["price_drops"] += 1
+                else:
+                    logger.info(f"[Yeni Ürün Taban Kaydı] {parsed.title} ({parsed.effective_price} TL)")
+                    if self.notify_on_new_product:
+                        self.notifier.send_new_product(updated_row)
         else:
             # 1. Restock alert (went from out-of-stock to in-stock)
             new_stock = bool(updated_row["is_in_stock"])

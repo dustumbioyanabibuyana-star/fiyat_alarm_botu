@@ -225,23 +225,26 @@ class TelegramNotifier:
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
         badge_str = f" • {campaign_badge}" if campaign_badge else ""
 
-        # 2. Price formatting & Action button by tier
+        # 2. Price formatting & Action button by tier (Vertical "Seçenek 1: Açık ve Net" Layout)
         if tier == 3:
             price_section = (
-                f"💳 <s>{self.format_price(old_price)}</s>  ➔  💥 <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
-                f"💰 <b>NAKİT KAZANÇ: {self.format_price(saving_tl)}!</b>"
+                f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
+                f"💥 <b>YENİ FİYAT:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
+                f"💰 <b>NAKİT KAZANÇ:</b> <b>{self.format_price(saving_tl)}!</b>"
             )
             button_text = "⚡ KOŞ HEMEN AL / FİYAT HATASI ⚡"
         elif tier == 2:
             price_section = (
-                f"💳 <s>{self.format_price(old_price)}</s>  ➔  🔥 <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
-                f"💰 <b>Net Kazanç: {self.format_price(saving_tl)}</b>"
+                f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
+                f"🔥 <b>Yeni Fiyat:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
+                f"💰 <b>Net Kazanç:</b> <b>{self.format_price(saving_tl)}</b>"
             )
             button_text = "🔥 Fırsatı Yakala / Satın Al"
         else:
             price_section = (
-                f"💳 <s>{self.format_price(old_price)}</s>  ➔  <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
-                f"💰 <b>Tasarruf: {self.format_price(saving_tl)}</b>"
+                f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
+                f"💳 <b>Yeni Fiyat:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
+                f"💰 <b>Tasarruf:</b> <b>{self.format_price(saving_tl)}</b>"
             )
             button_text = "🛍️ Ürünü İncele / Satın Al"
 
@@ -304,6 +307,40 @@ class TelegramNotifier:
         reply_markup = {
             "inline_keyboard": [
                 [{"text": "⚡ Hemen Satın Al", "url": info["url"]}]
+            ]
+        }
+        return self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
+
+    def send_target_hit(
+        self,
+        product: Union[Dict[str, Any], Any],
+        target_rule: dict
+    ) -> bool:
+        """Sends an urgent alert when a product matches a user-defined target price threshold."""
+        info = self._extract_product_info(product)
+        title_escaped = html.escape(info["title"], quote=False)
+        url = html.escape(info["url"], quote=True)
+        store = html.escape(info["store"], quote=False)
+        category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
+        price = info["current_price"]
+        max_price = float(target_rule.get("max_price", 0.0))
+        label = html.escape(str(target_rule.get("label", target_rule.get("keyword", "Avcı Hedefi"))), quote=False)
+        saving = max(0.0, max_price - price)
+        margin_str = f"\n💰 <b>Fırsat Marjı:</b> Hedefinizden {self.format_price(saving)} daha ucuz!" if saving > 0 else ""
+
+        message = (
+            "🎯🎯🎯 <b>[HEDEF FİYAT ALARMI YAKALANDI!]</b> 🎯🎯🎯\n"
+            f"⚡ <b>{label.upper()}: BELİRLENEN TAVANIN ALTINDA!</b>\n\n"
+            f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
+            f"🏪 <b>{store}</b>{category_str}\n\n"
+            f"🎯 <b>Hedef Tavanınız:</b> {self.format_price(max_price)}\n"
+            f"💥 <b>GÜNCEL FİYAT:</b> <b>{self.format_price(price)}</b>"
+            f"{margin_str}"
+        )
+
+        reply_markup = {
+            "inline_keyboard": [
+                [{"text": "⚡ KOŞ HEMEN AL / STOK BİTEBİLİR ⚡", "url": info["url"]}]
             ]
         }
         return self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)

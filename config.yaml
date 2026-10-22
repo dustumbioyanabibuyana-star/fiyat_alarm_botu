@@ -14,6 +14,22 @@ settings:
   jitter_min_seconds: 2.0     # Ban ve Cloudflare rate-limit önleme için güvenli gecikme
   jitter_max_seconds: 3.5     # Ban ve Cloudflare rate-limit önleme için güvenli gecikme
 
+# Avcı / Hedef Tavan Fiyat Listesi (Sniping Rules)
+# Bu anahtar kelimeler ve tavan fiyatlar eşleştiğinde, ürün ister yeni eklensin ister eski olsun ANINDA bildirim gider!
+target_alerts:
+  - keyword: "5090"
+    max_price: 250000
+    label: "RTX 5090 Avı"
+  - keyword: "5080"
+    max_price: 95000
+    label: "RTX 5080 Avı"
+  - keyword: "5070"
+    max_price: 45000
+    label: "RTX 5070 Avı"
+  - keyword: "7800x3d"
+    max_price: 13500
+    label: "7800X3D Avı"
+
 # Kategori / Sayfalama Linkleri
 categories:
   # Vatan Bilgisayar

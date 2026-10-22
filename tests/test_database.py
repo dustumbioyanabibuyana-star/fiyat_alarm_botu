@@ -276,3 +276,49 @@ def test_get_product_by_url_and_record_history_direct(temp_db):
     assert history[1]["price"] == 950.0
     assert history[1]["campaign_name"] == "Flash Sale"
 
+
+def test_extract_model_token():
+    from fiyat_alarm_botu.database import extract_model_token
+    assert extract_model_token("MSI GeForce RTX 5090 SUPRIM LIQUID 32GB") == "RTX 5090"
+    assert extract_model_token("ASUS ROG Strix RTX 5080 16GB Gaming") == "RTX 5080"
+    assert extract_model_token("GIGABYTE RTX 4070 Ti SUPER Windforce") == "RTX 4070 TI SUPER"
+    assert extract_model_token("AMD Ryzen 7 7800X3D 4.2GHz 96MB AM5") == "7800X3D"
+    assert extract_model_token("Intel Core i9 14900KF Soket 1700") == "14900KF"
+    assert extract_model_token("Razer DeathAdder V3 Pro Mouse") is None
+
+
+def test_find_peer_benchmark(temp_db):
+    """Tests peer benchmark detection for newly discovered high-end items (e.g. RTX 5090)."""
+    # 1. Initially empty -> None
+    assert temp_db.find_peer_benchmark("MSI RTX 5090 Suprim") is None
+
+    # 2. Add an RTX 5090 at 400.000 TL
+    temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/rtx-5090-asus.html",
+        title="ASUS ROG Strix GeForce RTX 5090 32GB",
+        store="Vatan",
+        normal_price=410000.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=True
+    )
+    # Add second RTX 5090 at 390.000 TL
+    temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/rtx-5090-msi.html",
+        title="MSI Gaming Trio GeForce RTX 5090 32GB",
+        store="Vatan",
+        normal_price=390000.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=True
+    )
+
+    # 3. Query peer benchmark for a new incoming RTX 5090
+    benchmark = temp_db.find_peer_benchmark("ZOTAC Gaming GeForce RTX 5090 Trinity")
+    assert benchmark is not None
+    assert benchmark["model_key"] == "RTX 5090"
+    assert benchmark["count"] == 2
+    assert benchmark["min_price"] == 390000.0
+    assert benchmark["avg_price"] == 400000.0
+
+

@@ -305,3 +305,23 @@ class TestSendTestMessage:
         assert "FİYAT ALARM BOTU BAŞLATILDI" in text
         assert "630 Ürün" in text
         assert "3 dakika" in text
+
+
+class TestSendTargetHit:
+    """Tests for user-defined target / sniping threshold alerts."""
+
+    def test_send_target_hit(self, notifier, mock_session, sample_product):
+        rule = {"keyword": "7800x3d", "max_price": 15000.0, "label": "Ryzen 7800X3D Avı"}
+        success = notifier.send_target_hit(sample_product, rule)
+        assert success is True
+
+        payload = mock_session.post.call_args[1]["json"]
+        text = payload["text"]
+        markup = payload["reply_markup"]
+
+        assert "HEDEF FİYAT ALARMI" in text
+        assert "RYZEN 7800X3D AVI" in text
+        assert "15.000 TL" in text
+        assert "14.500 TL" in text
+        assert "KOŞ HEMEN AL" in markup["inline_keyboard"][0][0]["text"]
+
