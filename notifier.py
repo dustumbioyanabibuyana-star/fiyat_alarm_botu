@@ -218,40 +218,36 @@ class TelegramNotifier:
 
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
 
-        # 2. Price formatting by tier
+        # 2. Price formatting by tier (High visual contrast for split-second perception)
+        divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━"
         if tier == 3:
             price_section = (
-                f"😱 Eski Fiyat: <s>{self.format_price(old_price)}</s>\n"
-                f"💥 <b>ŞOK YENİ FİYAT: {self.format_price(new_price)}</b> (<b>%{discount_pct:.1f} İNDİRİM</b>)\n"
-                f"💰 <b>CEBİNİZDE KALAN: {self.format_price(saving_tl)} NAKİT!</b> 🚀🚀"
+                f"😱 <s>{self.format_price(old_price)}</s>  ➔  💥 <b>{self.format_price(new_price)}</b>\n"
+                f"🚀 <b>CEBİNİZDE KALAN: {self.format_price(saving_tl)} NAKİT!</b> (<b>%{discount_pct:.1f} İNDİRİM</b>)"
             )
-            cta_text = "⚡ KOŞ HEMEN AL / SATIN AL ⚡"
             button_text = "⚡ KOŞ HEMEN AL / STOK BİTEBİLİR ⚡"
         elif tier == 2:
             price_section = (
-                f"📉 Eski Fiyat: <s>{self.format_price(old_price)}</s>\n"
-                f"🏷️ Yeni Fiyat: <b>{self.format_price(new_price)}</b>\n"
-                f"💵 <b>NET KAZANÇ: {self.format_price(saving_tl)}</b> (%{discount_pct:.1f} İndirim) 💸"
+                f"💰 <s>{self.format_price(old_price)}</s>  ➔  🔥 <b>{self.format_price(new_price)}</b>\n"
+                f"💸 <b>NET KAZANÇ: {self.format_price(saving_tl)}</b> (%{discount_pct:.1f} İndirim)"
             )
-            cta_text = "🔥 Fırsatı Yakala / Satın Al"
             button_text = "🔥 Fırsatı Yakala / Satın Al"
         else:
             price_section = (
-                f"📉 Eski Fiyat: <s>{self.format_price(old_price)}</s>\n"
-                f"🏷️ Yeni Fiyat: <b>{self.format_price(new_price)}</b>\n"
-                f"💰 Kazanç: <b>{self.format_price(saving_tl)}</b> (%{discount_pct:.1f} indirim)"
+                f"💰 <s>{self.format_price(old_price)}</s>  ➔  🏷️ <b>{self.format_price(new_price)}</b>\n"
+                f"💵 <b>NET KAZANÇ: {self.format_price(saving_tl)}</b> (%{discount_pct:.1f} İndirim)"
             )
-            cta_text = "Ürüne Git / Satın Al"
             button_text = "🛍️ Ürüne Git / Satın Al"
 
         header_str = "\n".join(header_lines)
+        badge_str = f" • {campaign_badge.strip()}" if campaign_badge else ""
         message = (
-            f"{header_str}\n"
-            f"{campaign_badge}\n"
-            f"📦 <b>{title_escaped}</b>\n"
-            f"🏪 Mağaza: <b>{store}</b>{category_str}\n\n"
-            f"{price_section}\n\n"
-            f'👉 <a href="{url}">{cta_text}</a>'
+            f"{header_str}\n\n"
+            f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
+            f"🏪 <b>{store}</b>{category_str}{badge_str}\n\n"
+            f"{divider}\n"
+            f"{price_section}\n"
+            f"{divider}"
         )
 
         reply_markup = {
@@ -268,13 +264,15 @@ class TelegramNotifier:
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
+        divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
         message = (
-            f"🆕 <b>YENİ ÜRÜN KEŞFEDİLDİ!</b>\n\n"
-            f"📦 <b>{title_escaped}</b>\n"
-            f"🏪 Mağaza: {store}{category_str}\n"
-            f"🏷️ Fiyat: <b>{self.format_price(info['current_price'])}</b>\n\n"
-            f'👉 <a href="{url}">Ürünü İncele</a>'
+            "🆕 <b>YENİ ÜRÜN KEŞFEDİLDİ!</b>\n\n"
+            f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
+            f"🏪 <b>{store}</b>{category_str}\n\n"
+            f"{divider}\n"
+            f"🏷️ <b>Fiyat: {self.format_price(info['current_price'])}</b>\n"
+            f"{divider}"
         )
 
         reply_markup = {
@@ -291,13 +289,15 @@ class TelegramNotifier:
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
+        divider = "━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
         message = (
-            f"🔔 <b>STOK GELDİ! (Tekrar Satışta)</b>\n\n"
-            f"📦 <b>{title_escaped}</b>\n"
-            f"🏪 Mağaza: {store}{category_str}\n"
-            f"🏷️ Fiyat: <b>{self.format_price(info['current_price'])}</b>\n\n"
-            f'👉 <a href="{url}">Hemen Satın Al</a>'
+            "🔔 <b>STOK GELDİ! (Tekrar Satışta)</b>\n\n"
+            f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
+            f"🏪 <b>{store}</b>{category_str}\n\n"
+            f"{divider}\n"
+            f"🏷️ <b>Fiyat: {self.format_price(info['current_price'])}</b>\n"
+            f"{divider}"
         )
 
         reply_markup = {
