@@ -1042,3 +1042,55 @@ class TestHybridPeerAndTargetAlerts:
 
 
 
+
+
+class TestPeriodicDiscovery:
+    """Tests the periodic discovery search mechanism for general category searches."""
+
+    def test_regular_category_always_due(self, temp_config_file, temp_db):
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        reg_item = {"url": "https://www.vatanbilgisayar.com/ekran-karti", "category": "Ekran Kartı"}
+        for cycle in range(1, 10):
+            engine.current_cycle = cycle
+            assert engine.is_target_due(reg_item) is True
+
+    def test_discovery_category_cycle_cadence(self, temp_config_file, temp_db):
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        engine.discovery_cycle_interval = 4
+        disc_item = {"url": "https://www.amazon.com.tr/s?k=rtx+5090", "category": "Ekran Kartı", "discovery": True}
+
+        # Cycle 1: Due
+        engine.current_cycle = 1
+        assert engine.is_target_due(disc_item) is True
+
+        # Cycles 2, 3, 4: Skipped
+        engine.current_cycle = 2
+        assert engine.is_target_due(disc_item) is False
+        engine.current_cycle = 3
+        assert engine.is_target_due(disc_item) is False
+        engine.current_cycle = 4
+        assert engine.is_target_due(disc_item) is False
+
+        # Cycle 5: Due again
+        engine.current_cycle = 5
+        assert engine.is_target_due(disc_item) is True
+
+    def test_discovery_category_custom_interval(self, temp_config_file, temp_db):
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        custom_disc = {"url": "https://www.amazon.com.tr/s?k=rtx+5080", "category": "Ekran Kartı", "discovery": True, "cycle_interval": 2}
+
+        engine.current_cycle = 1
+        assert engine.is_target_due(custom_disc) is True
+        engine.current_cycle = 2
+        assert engine.is_target_due(custom_disc) is False
+        engine.current_cycle = 3
+        assert engine.is_target_due(custom_disc) is True
+
+    def test_discovery_category_runs_on_baseline(self, temp_config_file, temp_db):
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = True
+        engine.current_cycle = 2
+        disc_item = {"url": "https://www.amazon.com.tr/s?k=rtx+5090", "category": "Ekran Kartı", "discovery": True}
+        assert engine.is_target_due(disc_item) is True

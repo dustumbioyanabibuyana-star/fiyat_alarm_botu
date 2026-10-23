@@ -7,7 +7,8 @@ telegram:
 
 settings:
   interval_seconds: 180       # Döngüler arası temel bekleme süresi (saniye, 3 dakika)
-  interval_jitter_range: 30   # Dinamik bekleme sapması: ±30 saniye rastgele varyasyon (Döngüler 150-210 sn arası rastgele bekler, bot algılanmasını sıfırlar)
+  interval_jitter_range: 30
+  discovery_cycle_interval: 4   # Genel arama ve keşif sorgularının periyodu (4 döngüde bir ~12-15 dk yeni ürün arar)   # Dinamik bekleme sapması: ±30 saniye rastgele varyasyon (Döngüler 150-210 sn arası rastgele bekler, bot algılanmasını sıfırlar)
   min_discount_tl: 1000       # Minimum bildirim tetikleme indirim tutarı (TL - Öneri B)
   min_discount_percent: 5.0   # Minimum bildirim tetikleme indirim oranı (% - Öneri B)
   notify_on_new_product: false # Yeni eklenen normal fiyatlı ürünlerde Telegram bildirimi gönderme (sessizce taban fiyat kaydet)
@@ -145,22 +146,30 @@ categories:
   # Amazon Türkiye - RTX 5000 Serisi Ekran Kartları (Otomatik Keşif)
   - url: "https://www.amazon.com.tr/s?k=rtx+5090"
     category: "Ekran Kartı"
+    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5080"
     category: "Ekran Kartı"
+    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5070+ti"
     category: "Ekran Kartı"
+    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5070"
     category: "Ekran Kartı"
+    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5060+ti"
     category: "Ekran Kartı"
+    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5060"
     category: "Ekran Kartı"
+    discovery: true
 
   # Amazon Türkiye - DDR5 RAM Bellekler (Otomatik Keşif)
   - url: "https://www.amazon.com.tr/s?k=ddr5+ram"
     category: "RAM Bellek"
+    discovery: true
   - url: "https://www.amazon.com.tr/s?k=ddr5+ram&page=2"
     category: "RAM Bellek"
+    discovery: true
 
   # Vatan Bilgisayar - Televizyon
   - url: "https://www.vatanbilgisayar.com/televizyon/"
@@ -328,6 +337,74 @@ categories:
 
 # Doğrudan Ürün Linkleri (İşlemciler, Özel Monitörler, Özel Sistemler, Özel RAM'ler)
 products:
+
+  # Amazon Türkiye - Doğrudan Takip Edilen Saf Masaüstü RTX 5000 Kartları (Her Döngüde Sıfır Hata ile Taranır)
+  - url: "https://www.amazon.com.tr/dp/B0G39NMSX9"
+    category: "Ekran Kartı" # PNY GeForce RTX 5060 8GB GDDR6 128-Bit, DLSS 4
+  - url: "https://www.amazon.com.tr/dp/B0F6NGCZG2"
+    category: "Ekran Kartı" # GIGABYTE RTX 5060 EAGLE OC 8GB GDDR7
+  - url: "https://www.amazon.com.tr/dp/B09729YMPT"
+    category: "Ekran Kartı" # MSI GeForce RTX 5060 8G Shadow 2X OC
+  - url: "https://www.amazon.com.tr/dp/B0FMS51B6M"
+    category: "Ekran Kartı" # ASUS DUAL GeForce RTX 5060 8GB GDDR7 Beyaz OC
+  - url: "https://www.amazon.com.tr/dp/B0GMGQWJP2"
+    category: "Ekran Kartı" # MSI GeForce RTX 5060 8G Shadow 2X OC MAX
+  - url: "https://www.amazon.com.tr/dp/B0H5VXJ9Z4"
+    category: "Ekran Kartı" # MSI GeForce RTX 5060 8G Ventus 2X OC V1
+  - url: "https://www.amazon.com.tr/dp/B0972C4MS9"
+    category: "Ekran Kartı" # MSI GeForce RTX 5060 8G Gaming OC
+  - url: "https://www.amazon.com.tr/dp/B0972D2R41"
+    category: "Ekran Kartı" # MSI GeForce RTX 5060 8G Ventus 2X OC White
+  - url: "https://www.amazon.com.tr/dp/B0F32ND24S"
+    category: "Ekran Kartı" # MSI GeForce RTX 5060 Ti 8G Ventus 2X OC Plus
+  - url: "https://www.amazon.com.tr/dp/B0F7XLH4M8"
+    category: "Ekran Kartı" # Inno3D GeForce RTX 5060 Ti 8GB Twin X2 OC
+  - url: "https://www.amazon.com.tr/dp/B0F8BQ3KYW"
+    category: "Ekran Kartı" # MSI GeForce RTX 5060 Ti 8G Shadow 2X OC
+  - url: "https://www.amazon.com.tr/dp/B0F68R4M2Y"
+    category: "Ekran Kartı" # PNY GeForce RTX 5060 Ti 8GB Epic-X RGB OC
+  - url: "https://www.amazon.com.tr/dp/B0G34XFK2Q"
+    category: "Ekran Kartı" # PNY GeForce RTX 5060 Ti 16GB OC GDDR6
+  - url: "https://www.amazon.com.tr/dp/B0HMDHDP23"
+    category: "Ekran Kartı" # Colorful iGame RTX 5060 Ti Ultra Duo OC 16GB
+  - url: "https://www.amazon.com.tr/dp/B0F32NJG9T"
+    category: "Ekran Kartı" # MSI GeForce RTX 5060 Ti 16G Ventus 2X OC Plus
+  - url: "https://www.amazon.com.tr/dp/B0FDQXHYFW"
+    category: "Ekran Kartı" # Gigabyte RTX 5060 Ti 16GB Windforce Max OC
+  - url: "https://www.amazon.com.tr/dp/B0F4NFDQ3B"
+    category: "Ekran Kartı" # Gigabyte RTX 5060 Ti 16GB Eagle OC ICE
+  - url: "https://www.amazon.com.tr/dp/B0F4Y6N6PW"
+    category: "Ekran Kartı" # PNY GeForce RTX 5060 Ti 16GB Çift Fanlı OC
+  - url: "https://www.amazon.com.tr/dp/B0HM73GGDL"
+    category: "Ekran Kartı" # PNY GeForce RTX 5060 Ti 16GB GDDR7 OC
+  - url: "https://www.amazon.com.tr/dp/B0DX7JJ87N"
+    category: "Ekran Kartı" # MSI GeForce RTX 5070 12G Ventus 2X OC
+  - url: "https://www.amazon.com.tr/dp/B0DZCYPFVT"
+    category: "Ekran Kartı" # MSI GeForce RTX 5070 12G Shadow 2X OC
+  - url: "https://www.amazon.com.tr/dp/B0F4DQYLP5"
+    category: "Ekran Kartı" # ASUS Prime GeForce RTX 5060 Ti 16GB GDDR7 OC
+  - url: "https://www.amazon.com.tr/dp/B0G6ZGLZWM"
+    category: "Ekran Kartı" # PNY GeForce RTX 5070 Ti 16GB OC GDDR7
+  - url: "https://www.amazon.com.tr/dp/B0G6ZC86B7"
+    category: "Ekran Kartı" # PNY GeForce RTX 5070 Ti 16GB GDDR7
+  - url: "https://www.amazon.com.tr/dp/B0DZD6QV9L"
+    category: "Ekran Kartı" # MSI GeForce RTX 5070 Ti 16G Shadow 3X OC
+  - url: "https://www.amazon.com.tr/dp/B0DTGPPVVT"
+    category: "Ekran Kartı" # Gigabyte RTX 5070 Ti 16GB Eagle OC SFF
+  - url: "https://www.amazon.com.tr/dp/B0FK1YR1Q4"
+    category: "Ekran Kartı" # Gainward RTX 5070 Ti Phoenix-S 16GB GDDR7
+  - url: "https://www.amazon.com.tr/dp/B0DV9GC9SR"
+    category: "Ekran Kartı" # MSI GeForce RTX 5070 Ti 16G Ventus 3X OC
+  - url: "https://www.amazon.com.tr/dp/B0DVGVZZYY"
+    category: "Ekran Kartı" # ASUS Prime GeForce RTX 5070 Ti 16GB GDDR7 OC
+  - url: "https://www.amazon.com.tr/dp/B0H85ZQMZ4"
+    category: "Ekran Kartı" # Gigabyte Aorus GeForce RTX 5070 Ti Infinity 16G
+  - url: "https://www.amazon.com.tr/dp/B0DXVG3V54"
+    category: "Ekran Kartı" # PNY GeForce RTX 5080 16GB OC GDDR7
+  - url: "https://www.amazon.com.tr/dp/B0DS643QRW"
+    category: "Ekran Kartı" # ASUS ROG Astral GeForce RTX 5080 16GB GDDR7 OC
+  - url: "https://www.amazon.com.tr/dp/B09CL88J27"
+    category: "Ekran Kartı" # ASUS ROG Astral GeForce RTX 5090 32GB BTF OC
   - url: "https://www.vatanbilgisayar.com/amd-ryzen-7-7800x-3d-soket-am5-4-2ghz-96mb-120w-5nm-kutusuz-islemci.html"
     category: "İşlemci"
   - url: "https://www.vatanbilgisayar.com/amd-ryzen-7-9800x3d-soket-am5-5-2ghz-96mb-120w-4nm-tray-kutusuz-islemci.html"

@@ -345,6 +345,7 @@ class PriceTrackerEngine:
         self._load_config(self.config_path)
         self.ui = ui if ui is not None else ConsoleDashboard()
         self.last_cycle_duration: float = 0.0
+        self.current_cycle: int = 0
 
         # Database initialization
         if db is not None:
@@ -485,6 +486,7 @@ class PriceTrackerEngine:
         self.jitter_max = float(settings.get("jitter_max_seconds", 2.2))
         self.notify_on_new_product = bool(settings.get("notify_on_new_product", False))
         self.notify_on_restock_categories = bool(settings.get("notify_on_restock_categories", False))
+        self.discovery_cycle_interval = int(settings.get("discovery_cycle_interval", 4))
 
         # Target Alerts (Sniping / Avcı Kuralları)
         self.target_alerts = config_data.get("target_alerts") or []
@@ -833,6 +835,22 @@ class PriceTrackerEngine:
             return "İtopya"
         return "Vatan"
 
+    def is_target_due(self, item: Any) -> bool:
+        """
+        Checks whether a target (category or discovery query) is due to run in the current cycle.
+        Direct product targets and regular categories run every cycle.
+        Items marked with 'discovery: true' run periodically (e.g. every 4 cycles) to discover new products.
+        """
+        if not isinstance(item, dict):
+            return True
+        if item.get("discovery"):
+            interval = int(item.get("cycle_interval") or self.discovery_cycle_interval)
+            if interval <= 1 or self.is_baseline_run:
+                return True
+            current = max(1, getattr(self, "current_cycle", 1))
+            return ((current - 1) % interval) == 0
+        return True
+
     def run_cycle(self) -> Dict[str, int]:
         """
         Executes a single end-to-end scanning cycle:
@@ -852,11 +870,13 @@ class PriceTrackerEngine:
             "duration_seconds": 0.0,
         }
 
+        self.current_cycle += 1
         was_baseline = self.is_baseline_run
         self._cycle_seen_prices.clear()
 
-        # 1. Category Listing Pages (Interleaved across Vatan, MediaMarkt, Teknosa, Amazon)
-        interleaved_categories = self.interleave_targets(self.categories)
+        # 1. Category Listing Pages (Interleaved across retailers; respects periodic discovery intervals)
+        active_categories = [c for c in self.categories if self.is_target_due(c)]
+        interleaved_categories = self.interleave_targets(active_categories)
         interleaved_products = self.interleave_targets(self.products)
         total_targets = len(interleaved_categories) + len(interleaved_products)
         current_target_idx = 0
@@ -1002,7 +1022,9 @@ class PriceTrackerEngine:
             except Exception:
                 return "other"
 
-        interleaved_categories = self.interleave_targets(self.categories)
+        self.current_cycle += 1
+        active_categories = [c for c in self.categories if self.is_target_due(c)]
+        interleaved_categories = self.interleave_targets(active_categories)
         interleaved_products = self.interleave_targets(self.products)
         total_targets = len(interleaved_categories) + len(interleaved_products)
         completed_targets = 0
@@ -1155,6 +1177,7 @@ class PriceTrackerEngine:
         try:
             while max_cycles is None or cycle_count < max_cycles:
                 cycle_count += 1
+                self.current_cycle = cycle_count
                 try:
                     self._load_config(self.config_path)
                 except Exception as e:
