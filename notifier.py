@@ -426,14 +426,22 @@ class TelegramNotifier:
         )
         return self.send_message(message, parse_mode="HTML")
 
-    def send_startup_alert(self, product_count: int, interval_seconds: int) -> bool:
+    def send_startup_alert(
+        self,
+        product_count: int,
+        interval_seconds: int,
+        stores: Optional[List[str]] = None,
+    ) -> bool:
         """Sends an instant confirmation message when the bot starts running."""
         interval_min = interval_seconds // 60 if interval_seconds >= 60 else interval_seconds
         unit_str = f"{interval_min} dakika" if interval_seconds >= 60 else f"{interval_seconds} saniye"
+        if not stores:
+            stores = ["Vatan", "MediaMarkt", "Amazon", "Teknosa", "İncehesap", "İtopya"]
+        stores_str = ", ".join(stores)
         message = (
             "🟢 <b>FİYAT ALARM BOTU BAŞLATILDI!</b>\n\n"
             f"📊 <b>Takip Edilen:</b> {product_count} Ürün\n"
-            f"🏪 <b>Mağazalar:</b> Vatan, MediaMarkt, Amazon, Teknosa, İncehesap\n"
+            f"🏪 <b>Mağazalar:</b> {stores_str}\n"
             f"⏱️ <b>Tarama Aralığı:</b> {unit_str}\n"
             "🛡️ <b>Durum:</b> Arka planda aktif olarak çalışıyor."
         )

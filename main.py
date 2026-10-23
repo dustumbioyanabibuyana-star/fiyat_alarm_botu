@@ -1209,9 +1209,19 @@ class PriceTrackerEngine:
 
         if self.notifier.is_configured():
             try:
+                active_stores = []
+                try:
+                    all_p = self.db.get_all_products()
+                    active_stores = sorted(list({p.get("store") for p in all_p if p.get("store")}))
+                except Exception:
+                    pass
+                if not active_stores:
+                    active_stores = ["Vatan", "MediaMarkt", "Amazon", "Teknosa", "İncehesap", "İtopya"]
+
                 self.notifier.send_startup_alert(
                     product_count=self._get_product_count(),
                     interval_seconds=self.interval_seconds,
+                    stores=active_stores,
                 )
             except Exception as e:
                 logger.debug(f"Startup bildirimi gönderilemedi: {e}")

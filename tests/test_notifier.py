@@ -319,6 +319,7 @@ class TestSendTestMessage:
         assert "FİYAT ALARM BOTU BAŞLATILDI" in text
         assert "630 Ürün" in text
         assert "3 dakika" in text
+        assert "İtopya" in text
 
 
 class TestSendTargetHit:
