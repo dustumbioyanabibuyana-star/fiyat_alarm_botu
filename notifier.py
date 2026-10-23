@@ -6,6 +6,7 @@ record lowest prices, new product discoveries, and restock alerts.
 
 import html
 import logging
+import time
 from typing import Any, Dict, Optional, Union
 import requests
 
@@ -19,11 +20,13 @@ class TelegramNotifier:
         self,
         bot_token: Optional[str] = None,
         chat_id: Optional[str] = None,
-        session: Optional[requests.Session] = None
+        session: Optional[requests.Session] = None,
+        retry_delay: float = 1.0,
     ) -> None:
         self.bot_token = (bot_token or "").strip()
         self.chat_id = str(chat_id or "").strip()
         self.session = session or requests.Session()
+        self.retry_delay = retry_delay
 
     def is_configured(self) -> bool:
         """
@@ -123,19 +126,32 @@ class TelegramNotifier:
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
 
-        try:
-            response = self.session.post(endpoint, json=payload, timeout=25)
-            if response.status_code == 200:
-                logger.info("Telegram notification sent successfully.")
-                return True
+        max_retries = 3
+        for attempt in range(1, max_retries + 1):
+            try:
+                response = self.session.post(endpoint, json=payload, timeout=25)
+                if response.status_code == 200:
+                    logger.info("Telegram notification sent successfully.")
+                    return True
 
-            logger.error(
-                f"Telegram API returned status {response.status_code}: {response.text}"
-            )
-            return False
-        except requests.RequestException as e:
-            logger.error(f"Failed to communicate with Telegram API: {e}")
-            return False
+                logger.error(
+                    f"Telegram API returned status {response.status_code}: {response.text}"
+                )
+                return False
+            except (requests.RequestException, ConnectionResetError, OSError) as e:
+                if attempt < max_retries:
+                    logger.warning(
+                        f"Telegram API bağlantı hatası ({e}). {attempt}/{max_retries} deneme. Yeniden deneniyor..."
+                    )
+                    time.sleep(self.retry_delay * attempt)
+                    try:
+                        self.session.close()
+                    except Exception:
+                        pass
+                else:
+                    logger.error(f"Failed to communicate with Telegram API: {e}")
+                    return False
+        return False
 
     def send_photo(
         self,
@@ -161,17 +177,28 @@ class TelegramNotifier:
             "photo": ("chart.png", photo_bytes, "image/png"),
         }
 
-        try:
-            response = self.session.post(endpoint, data=data, files=files, timeout=30)
-            if response.status_code == 200:
-                logger.info("Telegram photo sent successfully.")
-                return True
+        max_retries = 3
+        for attempt in range(1, max_retries + 1):
+            try:
+                response = self.session.post(endpoint, data=data, files=files, timeout=30)
+                if response.status_code == 200:
+                    logger.info("Telegram photo sent successfully.")
+                    return True
 
-            logger.error(f"Telegram sendPhoto returned status {response.status_code}: {response.text}")
-            return False
-        except requests.RequestException as e:
-            logger.error(f"Failed to communicate with Telegram API (sendPhoto): {e}")
-            return False
+                logger.error(f"Telegram sendPhoto returned status {response.status_code}: {response.text}")
+                return False
+            except (requests.RequestException, ConnectionResetError, OSError) as e:
+                if attempt < max_retries:
+                    logger.warning(f"Telegram photo bağlantı hatası ({e}). {attempt}/{max_retries} deneme. Yeniden deneniyor...")
+                    time.sleep(self.retry_delay * attempt)
+                    try:
+                        self.session.close()
+                    except Exception:
+                        pass
+                else:
+                    logger.error(f"Failed to communicate with Telegram API (sendPhoto): {e}")
+                    return False
+        return False
 
     @staticmethod
     def get_alert_tier(saving_tl: float, discount_pct: float) -> int:

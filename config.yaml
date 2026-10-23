@@ -287,6 +287,15 @@ categories:
   - url: "https://www.itopya.com/oem-paketler"
     category: "OEM Paketler"
     notify_restock: true
+  - url: "https://www.itopya.com/ekran-karti_k11?grafikislemcisi=geforce-rtx-5090-q7614,geforce-rtx-5080-q7634,geforce-rtx-5070-ti-q7613,geforce-rtx-5070-q7612,geforce-rtx-5060-ti-q7813,geforce-rtx-5060-q7752"
+    category: "Ekran Kartı"
+    notify_restock: true
+  - url: "https://www.itopya.com/rambellek_k10?ramtipi=ddr5-q5795"
+    category: "RAM Bellek"
+    notify_restock: true
+  - url: "https://www.itopya.com/islemci_k8"
+    category: "İşlemci"
+    notify_restock: true
 
 # Doğrudan Ürün Linkleri (İşlemciler, Özel Monitörler, Özel Sistemler, Özel RAM'ler)
 products:

@@ -30,7 +30,8 @@ def notifier(mock_session):
     return TelegramNotifier(
         bot_token="123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
         chat_id="987654321",
-        session=mock_session
+        session=mock_session,
+        retry_delay=0.0,
     )
 
 
