@@ -5,12 +5,64 @@ Base scraper definitions and shared data models for Fiyat Alarm Botu.
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import List, Optional
+import re
 import urllib3
 import warnings
 import requests
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
+
+
+def is_accessory_for_category(title: str, category: str) -> bool:
+    """
+    Checks if a product is an accessory rather than the primary component of that category.
+    Prevents power cables, brackets, thermal paste, risers, and gamepad accessories
+    from polluting GPU, CPU, and RAM categories and triggering false-positive alerts.
+    """
+    if not title:
+        return False
+
+    t_lower = title.lower()
+    cat_lower = category.lower() if category else ""
+
+    # Prebuilt systems / OEM bundles are genuine systems, not accessories
+    if any(k in t_lower for k in ["hazır sistem", "oem paket", "masaüstü bilgisayar", "gaming pc", "oyuncu bilgisayarı"]):
+        return False
+
+    if "ekran kart" in cat_lower or "gpu" in cat_lower:
+        gpu_accessory_keywords = [
+            "kablo", "cable", "12vhpwr", "uzatma kablosu", "modüler kablo", "adaptör", "adapter",
+            "bracket", "braket", "tutucu", "dikey ekran kartı", "riser", "destek çıtası",
+            "destek aparatı", "stand", "holder", "brace", "termal macun", "thermal paste",
+            "thermal pad", "su bloğu", "water block", "backplate", "arka plaka", "fan hub",
+            "gamepad", "joystick", "oyun kolu", "kılıf", "çanta", "güç kaynağı", "power supply",
+            "psu", "tişört", "t-shirt", "vida seti", "dönüştürücü"
+        ]
+        for kw in gpu_accessory_keywords:
+            if re.search(r"(?:^|[^\w])" + re.escape(kw) + r"(?:[^\w]|$)", t_lower):
+                return True
+
+    if "ram" in cat_lower or "bellek" in cat_lower:
+        ram_exclude = [
+            "laptop", "notebook", "dizüstü", "anakart", "motherboard",
+            "kasa", "kablo", "soğutucu", "cooler", "mini pc", "adaptör",
+            "gamepad", "oyun kolu"
+        ]
+        for kw in ram_exclude:
+            if re.search(r"(?:^|[^\w])" + re.escape(kw) + r"(?:[^\w]|$)", t_lower):
+                return True
+
+    if "işlemci" in cat_lower or "cpu" in cat_lower:
+        cpu_exclude = [
+            "soğutucu", "cooler", "termal", "thermal", "fan", "braket",
+            "bracket", "kablo", "anakart", "motherboard", "kasa"
+        ]
+        for kw in cpu_exclude:
+            if re.search(r"(?:^|[^\w])" + re.escape(kw) + r"(?:[^\w]|$)", t_lower):
+                return True
+
+    return False
 
 
 @dataclass

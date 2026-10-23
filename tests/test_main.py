@@ -334,6 +334,65 @@ class TestSubsequentCycleNotifications:
             mock_send_drop.assert_not_called()
             assert stats["price_drops"] == 0
 
+    def test_accessory_cable_does_not_pollute_db_or_trigger_target_alert(self, temp_config_file, temp_db):
+        """Tests that accessories like 12VHPWR cables are rejected from GPU category and target alerts."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.target_alerts = [
+            {"keyword": "5080", "min_price": 25000.0, "max_price": 95000.0, "label": "RTX 5080 Avı"}
+        ]
+        engine.categories = []
+
+        cable_url = "https://www.amazon.com.tr/dp/B0F9XWVYD7"
+        cable = ParsedProduct(
+            url=cable_url,
+            title="AsiaHorse Hydrus 12VHPWR Modüler Kablo 12+4 Pin RTX 4090/4080/5080/5070",
+            normal_price=1599.0,
+            is_in_stock=True,
+        )
+
+        with patch.object(engine.notifier, "send_target_hit") as mock_send_target:
+            stats = {"scanned_products": 0, "new_products": 0, "price_drops": 0, "restocks": 0, "errors": 0}
+            engine._process_product(cable, category="Ekran Kartı", stats=stats)
+
+            mock_send_target.assert_not_called()
+            # Cable should NOT be saved in DB
+            saved = temp_db.get_product_by_url(cable_url)
+            assert saved is None
+
+    def test_target_alert_respects_min_price_floor(self, temp_config_file, temp_db):
+        """Tests that min_price prevents sub-floor anomaly hits."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.target_alerts = [
+            {"keyword": "5080", "min_price": 25000.0, "max_price": 95000.0, "label": "RTX 5080 Avı"}
+        ]
+        gpu_cheap = ParsedProduct(
+            url="https://www.amazon.com.tr/dp/B0TESTCHEAP",
+            title="GeForce RTX 5080 16GB Ekran Kartı",
+            normal_price=1500.0,  # Below min_price floor (25,000 TL)
+            is_in_stock=True,
+        )
+        with patch.object(engine.notifier, "send_target_hit") as mock_send_target:
+            stats = {"scanned_products": 0, "new_products": 0, "price_drops": 0, "restocks": 0, "errors": 0}
+            engine._process_product(gpu_cheap, category="Ekran Kartı", stats=stats)
+            mock_send_target.assert_not_called()
+
+    def test_genuine_gpu_triggers_target_alert(self, temp_config_file, temp_db):
+        """Tests that a genuine RTX 5080 within [min_price, max_price] triggers target alert."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.target_alerts = [
+            {"keyword": "5080", "min_price": 25000.0, "max_price": 95000.0, "label": "RTX 5080 Avı"}
+        ]
+        real_gpu = ParsedProduct(
+            url="https://www.amazon.com.tr/dp/B0REAL5080",
+            title="PNY GeForce RTX 5080 16GB GDDR7 Gaming Ekran Kartı",
+            normal_price=89000.0,
+            is_in_stock=True,
+        )
+        with patch.object(engine.notifier, "send_target_hit") as mock_send_target:
+            stats = {"scanned_products": 0, "new_products": 0, "price_drops": 0, "restocks": 0, "errors": 0}
+            engine._process_product(real_gpu, category="Ekran Kartı", stats=stats)
+            mock_send_target.assert_called_once()
+
     def test_high_ticket_qualified_drop_triggers_notification(self, temp_config_file, temp_db):
         """Tests that genuine discounts on expensive items (>= 5% and >= 1500 TL) trigger notifications."""
         url = "https://www.vatanbilgisayar.com/laptop-pro.html"
@@ -920,6 +979,65 @@ class TestHybridPeerAndTargetAlerts:
             stats = engine.run_cycle()
             mock_send_drop.assert_not_called()
             assert stats["price_drops"] == 0
+
+    def test_accessory_cable_does_not_pollute_db_or_trigger_target_alert(self, temp_config_file, temp_db):
+        """Tests that accessories like 12VHPWR cables are rejected from GPU category and target alerts."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.target_alerts = [
+            {"keyword": "5080", "min_price": 25000.0, "max_price": 95000.0, "label": "RTX 5080 Avı"}
+        ]
+        engine.categories = []
+
+        cable_url = "https://www.amazon.com.tr/dp/B0F9XWVYD7"
+        cable = ParsedProduct(
+            url=cable_url,
+            title="AsiaHorse Hydrus 12VHPWR Modüler Kablo 12+4 Pin RTX 4090/4080/5080/5070",
+            normal_price=1599.0,
+            is_in_stock=True,
+        )
+
+        with patch.object(engine.notifier, "send_target_hit") as mock_send_target:
+            stats = {"scanned_products": 0, "new_products": 0, "price_drops": 0, "restocks": 0, "errors": 0}
+            engine._process_product(cable, category="Ekran Kartı", stats=stats)
+
+            mock_send_target.assert_not_called()
+            # Cable should NOT be saved in DB
+            saved = temp_db.get_product_by_url(cable_url)
+            assert saved is None
+
+    def test_target_alert_respects_min_price_floor(self, temp_config_file, temp_db):
+        """Tests that min_price prevents sub-floor anomaly hits."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.target_alerts = [
+            {"keyword": "5080", "min_price": 25000.0, "max_price": 95000.0, "label": "RTX 5080 Avı"}
+        ]
+        gpu_cheap = ParsedProduct(
+            url="https://www.amazon.com.tr/dp/B0TESTCHEAP",
+            title="GeForce RTX 5080 16GB Ekran Kartı",
+            normal_price=1500.0,  # Below min_price floor (25,000 TL)
+            is_in_stock=True,
+        )
+        with patch.object(engine.notifier, "send_target_hit") as mock_send_target:
+            stats = {"scanned_products": 0, "new_products": 0, "price_drops": 0, "restocks": 0, "errors": 0}
+            engine._process_product(gpu_cheap, category="Ekran Kartı", stats=stats)
+            mock_send_target.assert_not_called()
+
+    def test_genuine_gpu_triggers_target_alert(self, temp_config_file, temp_db):
+        """Tests that a genuine RTX 5080 within [min_price, max_price] triggers target alert."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.target_alerts = [
+            {"keyword": "5080", "min_price": 25000.0, "max_price": 95000.0, "label": "RTX 5080 Avı"}
+        ]
+        real_gpu = ParsedProduct(
+            url="https://www.amazon.com.tr/dp/B0REAL5080",
+            title="PNY GeForce RTX 5080 16GB GDDR7 Gaming Ekran Kartı",
+            normal_price=89000.0,
+            is_in_stock=True,
+        )
+        with patch.object(engine.notifier, "send_target_hit") as mock_send_target:
+            stats = {"scanned_products": 0, "new_products": 0, "price_drops": 0, "restocks": 0, "errors": 0}
+            engine._process_product(real_gpu, category="Ekran Kartı", stats=stats)
+            mock_send_target.assert_called_once()
 
 
 

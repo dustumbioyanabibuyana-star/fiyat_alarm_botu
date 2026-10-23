@@ -14,12 +14,12 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
 
 try:
-    from .base import BaseScraper, ParsedProduct
+    from .base import BaseScraper, ParsedProduct, is_accessory_for_category
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct
+        from scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category
 
 
 class AmazonScraper(BaseScraper):
@@ -60,6 +60,9 @@ class AmazonScraper(BaseScraper):
         req_headers = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0",
             "DNT": "1",
             "Upgrade-Insecure-Requests": "1",
             **(headers or {}),
@@ -218,6 +221,13 @@ class AmazonScraper(BaseScraper):
                 continue
             title = title_el.get_text(strip=True)
             if not title:
+                continue
+
+            # Skip accessories masquerading in hardware categories
+            t_lower = title.lower()
+            if ("rtx" in t_lower or "rx " in t_lower or "geforce" in t_lower) and is_accessory_for_category(title, "Ekran Kartı"):
+                continue
+            if "ddr5" in t_lower and is_accessory_for_category(title, "RAM Bellek"):
                 continue
 
             link_el = card.select_one("h2 a") or card.select_one("a.a-link-normal[href*='/dp/']")

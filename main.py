@@ -31,7 +31,7 @@ if __package__:
     from .database import Database
     from .notifier import TelegramNotifier
     from .telegram_bot import TelegramBotService
-    from .scrapers.base import ParsedProduct
+    from .scrapers.base import ParsedProduct, is_accessory_for_category
     from .scrapers.vatan import VatanScraper
     from .scrapers.teknosa import TeknosaScraper
     from .scrapers.mediamarkt import MediaMarktScraper
@@ -42,7 +42,7 @@ else:
     from database import Database
     from notifier import TelegramNotifier
     from telegram_bot import TelegramBotService
-    from scrapers.base import ParsedProduct
+    from scrapers.base import ParsedProduct, is_accessory_for_category
     from scrapers.vatan import VatanScraper
     from scrapers.teknosa import TeknosaScraper
     from scrapers.mediamarkt import MediaMarktScraper
@@ -621,6 +621,11 @@ class PriceTrackerEngine:
         url_lower = parsed.url.lower()
 
         # Prevent flip-flopping across overlapping categories or carousel cards within the same cycle
+        # Prevent false-positive accessories from polluting primary hardware categories
+        if prod_category and is_accessory_for_category(parsed.title, prod_category):
+            logger.debug(f"[Aksesuar Filtrelendi] '{parsed.title}' {prod_category} kategorisine uymadığı için atlandı.")
+            return
+
         if parsed.url in self._cycle_seen_prices:
             prev_eff = self._cycle_seen_prices[parsed.url]
             if parsed.effective_price >= prev_eff:
@@ -659,7 +664,19 @@ class PriceTrackerEngine:
             for rule in self.target_alerts:
                 kw = str(rule.get("keyword", "")).strip().lower()
                 max_price = float(rule.get("max_price", 0.0))
-                if kw and kw in title_lower and parsed.effective_price <= max_price:
+                min_price = float(rule.get("min_price", 0.0))
+
+                # Check price bounds
+                if min_price > 0 and parsed.effective_price < min_price:
+                    continue
+                if max_price > 0 and parsed.effective_price > max_price:
+                    continue
+
+                # Guard GPU sniping alerts against cables, brackets, and accessories
+                if any(g in kw for g in ["5090", "5080", "5070", "5060"]) and is_accessory_for_category(parsed.title, "Ekran Kartı"):
+                    continue
+
+                if kw and kw in title_lower:
                     target_key = (parsed.url, kw)
                     if target_key not in self._alerted_targets:
                         self._alerted_targets.add(target_key)
