@@ -16,8 +16,8 @@ warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWar
 
 def is_accessory_for_category(title: str, category: str) -> bool:
     """
-    Checks if a product is an accessory rather than the primary component of that category.
-    Prevents power cables, brackets, thermal paste, risers, and gamepad accessories
+    Checks if a product is an accessory, whole system, or laptop rather than the primary component of that category.
+    Prevents power cables, brackets, thermal paste, risers, laptops, and prebuilts
     from polluting GPU, CPU, and RAM categories and triggering false-positive alerts.
     """
     if not title:
@@ -26,8 +26,8 @@ def is_accessory_for_category(title: str, category: str) -> bool:
     t_lower = title.lower()
     cat_lower = category.lower() if category else ""
 
-    # Prebuilt systems / OEM bundles are genuine systems, not accessories
-    if any(k in t_lower for k in ["hazır sistem", "oem paket", "masaüstü bilgisayar", "gaming pc", "oyuncu bilgisayarı"]):
+    # Prebuilt systems / OEM bundles are genuine systems when the category itself is a system category
+    if any(s in cat_lower for s in ["hazır sistem", "sistem", "oem"]):
         return False
 
     if "ekran kart" in cat_lower or "gpu" in cat_lower:
@@ -37,7 +37,10 @@ def is_accessory_for_category(title: str, category: str) -> bool:
             "destek aparatı", "stand", "holder", "brace", "termal macun", "thermal paste",
             "thermal pad", "su bloğu", "water block", "backplate", "arka plaka", "fan hub",
             "gamepad", "joystick", "oyun kolu", "kılıf", "çanta", "güç kaynağı", "power supply",
-            "psu", "tişört", "t-shirt", "vida seti", "dönüştürücü"
+            "psu", "tişört", "t-shirt", "vida seti", "dönüştürücü",
+            "laptop", "dizüstü", "notebook", "taşınabilir bilgisayar", "oyun bilgisayarı",
+            "hazır sistem", "masaüstü bilgisayar", "gaming pc", "oyuncu bilgisayarı",
+            "semruk", "tulpar", "abra", "nitro 16", "legion", "excalibur", "omen", "victus"
         ]
         for kw in gpu_accessory_keywords:
             if re.search(r"(?:^|[^\w])" + re.escape(kw) + r"(?:[^\w]|$)", t_lower):
