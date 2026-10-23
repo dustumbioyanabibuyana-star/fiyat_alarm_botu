@@ -134,6 +134,24 @@ categories:
   - url: "https://www.amazon.com.tr/s?i=computers&rh=n%3A12601904031%2Cp_72%3A13136589031%2Cp_6%3AA1UNQM1SR2CHM%2Cp_n_g-101017292215111%3A213947426031%257C213947436031%257C213947457031%257C213947459031&s=popularity-rank&dc&page=3&content-id=amzn1.sym.63f709fb-a024-4e2b-8277-a490f3b70886&rnid=213947424031&xpid=17Q-oE1xDSefn&ref=sr_pg_3"
     category: "Oyuncu Monitörü"
 
+  # Amazon Türkiye - RTX 5000 Serisi Ekran Kartları (Otomatik Keşif)
+  - url: "https://www.amazon.com.tr/s?k=rtx+5090"
+    category: "Ekran Kartı"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5080"
+    category: "Ekran Kartı"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5070+ti"
+    category: "Ekran Kartı"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5070"
+    category: "Ekran Kartı"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5060"
+    category: "Ekran Kartı"
+
+  # Amazon Türkiye - DDR5 RAM Bellekler (Otomatik Keşif)
+  - url: "https://www.amazon.com.tr/s?k=ddr5+ram"
+    category: "RAM Bellek"
+  - url: "https://www.amazon.com.tr/s?k=ddr5+ram&page=2"
+    category: "RAM Bellek"
+
   # Vatan Bilgisayar - Televizyon
   - url: "https://www.vatanbilgisayar.com/televizyon/"
     category: "Televizyon"
