@@ -256,6 +256,15 @@ class TestSendPriceDrop:
         assert "SICAK FIRSAT" in text
         assert "🔥 Fırsatı Yakala" in markup["inline_keyboard"][0][0]["text"]
 
+    def test_send_price_drop_vip_priority_badge(self, notifier, mock_session, sample_product):
+        sample_product["title"] = "AMD Ryzen 7 7800X3D Soket AM5 İşlemci"
+        success = notifier.send_price_drop(sample_product, old_price=16000.0, new_price=15850.0, is_vip=True)
+        assert success is True
+        payload = mock_session.post.call_args[1]["json"]
+        text = payload["text"]
+        assert "🎯 <b>[ÖNCELİKLİ TAKİP / VIP ÜRÜN]</b>" in text
+        assert "AMD Ryzen 7 7800X3D" in text
+
 
 class TestSendNewProduct:
     """Tests for new product discovery alerts."""

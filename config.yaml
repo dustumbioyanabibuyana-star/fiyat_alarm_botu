@@ -15,6 +15,11 @@ settings:
   jitter_min_seconds: 2.0     # Ban ve Cloudflare rate-limit önleme için güvenli gecikme
   jitter_max_seconds: 3.5     # Ban ve Cloudflare rate-limit önleme için güvenli gecikme
 
+# VIP / Öncelikli Ürünler (Yüzde veya tutar kısıtlaması olmaksızın HER fiyat düşüşünde anında bildirim gider!)
+priority_keywords:
+  - "7800x3d"
+  - "9800x3d"
+
 # Avcı / Hedef Tavan Fiyat Listesi (Sniping Rules)
 # Bu anahtar kelimeler ve tavan fiyatlar eşleştiğinde, ürün ister yeni eklensin ister eski olsun ANINDA bildirim gider!
 target_alerts:

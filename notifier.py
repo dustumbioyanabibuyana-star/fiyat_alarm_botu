@@ -222,6 +222,7 @@ class TelegramNotifier:
         is_lowest: bool = False,
         fake_analysis: Optional[Dict[str, Any]] = None,
         chart_bytes: Optional[bytes] = None,
+        is_vip: bool = False,
     ) -> bool:
         """
         Constructs and sends a rich tiered price drop notification.
@@ -276,6 +277,8 @@ class TelegramNotifier:
                 ]
         # Tier 1 has no header banner per user request (clean layout directly starting with product line)
         # "Tarihi En Düşük Fiyat" phrases removed per user request
+        if is_vip:
+            header_lines.insert(0, "🎯 <b>[ÖNCELİKLİ TAKİP / VIP ÜRÜN]</b>")
 
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
         badge_str = f" • {campaign_badge}" if campaign_badge else ""

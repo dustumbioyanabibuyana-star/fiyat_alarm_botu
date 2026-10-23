@@ -303,8 +303,8 @@ class TestSubsequentCycleNotifications:
             saved = engine.db.get_product_by_url(url)
             assert saved["current_price"] == 15950.0
 
-    def test_price_drop_triggers_when_only_tl_threshold_met(self, temp_config_file, temp_db):
-        """Tests that when price drop >= min_discount_tl even if % < min_discount_percent, notification triggers."""
+    def test_high_ticket_low_percentage_drop_is_filtered_as_noise(self, temp_config_file, temp_db):
+        """Tests that low-percentage drops on expensive high-ticket items (>= 30k TL) are filtered as noise."""
         url = "https://www.vatanbilgisayar.com/laptop-pro.html"
         temp_db.upsert_product(
             url=url,
@@ -322,8 +322,39 @@ class TestSubsequentCycleNotifications:
         engine.min_discount_percent = 5.0
         engine.categories = []
 
-        # Drop: 100,000 -> 98,500 (1,500 TL drop >= 1000 TL, but 1.5% < 5%) -> OR logic must trigger
+        # Drop: 100,000 -> 98,500 (1,500 TL drop, but only 1.5% < 5%) -> High-ticket anti-noise filter blocks it
         dropped = ParsedProduct(url=url, title="Pahalı Laptop", normal_price=98500.0, is_in_stock=True)
+
+        with patch.object(engine.scraper, "fetch_html", return_value="<html>mock</html>"), \
+             patch.object(engine.scraper, "parse_product_page", return_value=dropped), \
+             patch.object(engine.notifier, "send_price_drop", return_value=True) as mock_send_drop, \
+             patch("time.sleep"):
+
+            stats = engine.run_cycle()
+            mock_send_drop.assert_not_called()
+            assert stats["price_drops"] == 0
+
+    def test_high_ticket_qualified_drop_triggers_notification(self, temp_config_file, temp_db):
+        """Tests that genuine discounts on expensive items (>= 5% and >= 1500 TL) trigger notifications."""
+        url = "https://www.vatanbilgisayar.com/laptop-pro.html"
+        temp_db.upsert_product(
+            url=url,
+            title="Pahalı Laptop",
+            store="Vatan Bilgisayar",
+            normal_price=100000.0,
+            campaign_price=None,
+            campaign_name=None,
+            is_in_stock=True,
+            category="Laptop",
+        )
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        engine.min_discount_tl = 1000.0
+        engine.min_discount_percent = 5.0
+        engine.categories = []
+
+        # Drop: 100,000 -> 94,000 (6,000 TL drop, 6.0% >= 5% and 6,000 >= 1500 TL) -> Triggers!
+        dropped = ParsedProduct(url=url, title="Pahalı Laptop", normal_price=94000.0, is_in_stock=True)
 
         with patch.object(engine.scraper, "fetch_html", return_value="<html>mock</html>"), \
              patch.object(engine.scraper, "parse_product_page", return_value=dropped), \
@@ -759,6 +790,137 @@ class TestHybridPeerAndTargetAlerts:
             assert 150 <= val <= 210
         # Ensure there is variation
         assert len(set(results)) > 1
+
+    def test_itopya_store_routing_and_label(self, temp_config_file, temp_db):
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        itopya_url = "https://www.itopya.com/oem-paketler"
+        assert engine.get_store_label(itopya_url) == "İtopya"
+
+        parsed = ParsedProduct(
+            url="https://www.itopya.com/test-oem_h123",
+            title="Test Itopya PC",
+            normal_price=50000.0,
+            is_in_stock=True
+        )
+        stats = {"scanned_products": 0, "new_products": 0, "price_drops": 0, "restocks": 0, "errors": 0}
+        engine._process_product(parsed, category="OEM", stats=stats)
+
+        saved = temp_db.get_product_by_url("https://www.itopya.com/test-oem_h123")
+        assert saved is not None
+        assert saved["store"] == "İtopya"
+
+    def test_vip_7800x3d_triggers_on_minimal_price_drop(self, temp_config_file, temp_db):
+        """Tests that 7800X3D bypasses standard noise thresholds and triggers on any real price drop."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        engine.priority_keywords = ["7800x3d", "9800x3d"]
+        engine.categories = []
+
+        url = "https://www.itopya.com/amd-ryzen-7-7800x3d-islemci_u23500"
+        temp_db.upsert_product(
+            url=url,
+            title="AMD Ryzen 7 7800X3D 4.2GHz 96MB AM5 İşlemci",
+            store="İtopya",
+            normal_price=19500.0,
+            campaign_price=None,
+            campaign_name=None,
+            is_in_stock=True,
+            category="İşlemci",
+        )
+
+        # Drop: 19,500 -> 19,350 TL (150 TL drop, 0.77% < 5.0%) -> VIP Fast-Track MUST trigger!
+        dropped = ParsedProduct(
+            url=url,
+            title="AMD Ryzen 7 7800X3D 4.2GHz 96MB AM5 İşlemci",
+            normal_price=19350.0,
+            is_in_stock=True,
+        )
+
+        with patch.object(engine.scraper, "fetch_html", return_value="<html>mock</html>"), \
+             patch.object(engine.scraper, "parse_product_page", return_value=dropped), \
+             patch.object(engine.notifier, "send_price_drop", return_value=True) as mock_send_drop, \
+             patch("time.sleep"):
+
+            stats = engine.run_cycle()
+            mock_send_drop.assert_called_once()
+            call_kwargs = mock_send_drop.call_args[1]
+            assert call_kwargs["is_vip"] is True
+            assert stats["price_drops"] == 1
+
+    def test_vip_9800x3d_triggers_on_minimal_price_drop(self, temp_config_file, temp_db):
+        """Tests that 9800X3D bypasses standard noise thresholds and triggers on any real price drop."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        engine.priority_keywords = ["7800x3d", "9800x3d"]
+        engine.categories = []
+
+        url = "https://www.itopya.com/amd-ryzen-7-9800x3d-islemci_u26500"
+        temp_db.upsert_product(
+            url=url,
+            title="AMD Ryzen 7 9800X3D 5.2GHz AM5 İşlemci",
+            store="İtopya",
+            normal_price=24000.0,
+            campaign_price=None,
+            campaign_name=None,
+            is_in_stock=True,
+            category="İşlemci",
+        )
+
+        # Drop: 24,000 -> 23,800 TL (200 TL drop, 0.83% < 5.0%) -> VIP Fast-Track MUST trigger!
+        dropped = ParsedProduct(
+            url=url,
+            title="AMD Ryzen 7 9800X3D 5.2GHz AM5 İşlemci",
+            normal_price=23800.0,
+            is_in_stock=True,
+        )
+
+        with patch.object(engine.scraper, "fetch_html", return_value="<html>mock</html>"), \
+             patch.object(engine.scraper, "parse_product_page", return_value=dropped), \
+             patch.object(engine.notifier, "send_price_drop", return_value=True) as mock_send_drop, \
+             patch("time.sleep"):
+
+            stats = engine.run_cycle()
+            mock_send_drop.assert_called_once()
+            call_kwargs = mock_send_drop.call_args[1]
+            assert call_kwargs["is_vip"] is True
+            assert stats["price_drops"] == 1
+
+    def test_non_vip_with_minimal_drop_is_filtered_as_noise(self, temp_config_file, temp_db):
+        """Tests that standard (non-VIP) products with sub-threshold drops are filtered out."""
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        engine.priority_keywords = ["7800x3d", "9800x3d"]
+        engine.categories = []
+
+        url = "https://www.itopya.com/intel-core-i7-14700k_u23000"
+        temp_db.upsert_product(
+            url=url,
+            title="Intel Core i7 14700K 5.6GHz İşlemci",
+            store="İtopya",
+            normal_price=18000.0,
+            campaign_price=None,
+            campaign_name=None,
+            is_in_stock=True,
+            category="İşlemci",
+        )
+
+        # Drop: 18,000 -> 17,850 TL (150 TL drop, 0.83% < 5.0%) -> Non-VIP must be silenced
+        dropped = ParsedProduct(
+            url=url,
+            title="Intel Core i7 14700K 5.6GHz İşlemci",
+            normal_price=17850.0,
+            is_in_stock=True,
+        )
+
+        with patch.object(engine.scraper, "fetch_html", return_value="<html>mock</html>"), \
+             patch.object(engine.scraper, "parse_product_page", return_value=dropped), \
+             patch.object(engine.notifier, "send_price_drop", return_value=True) as mock_send_drop, \
+             patch("time.sleep"):
+
+            stats = engine.run_cycle()
+            mock_send_drop.assert_not_called()
+            assert stats["price_drops"] == 0
+
 
 
 

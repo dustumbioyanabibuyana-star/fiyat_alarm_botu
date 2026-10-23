@@ -491,9 +491,92 @@ class PriceTrackerEngine:
         self._alerted_targets = set()
         self._cycle_seen_prices: Dict[str, float] = {}
 
+        # VIP Priority Keywords (Ryzen 7800X3D, 9800X3D, etc. - instant alert on any price drop)
+        raw_priority = config_data.get("priority_keywords")
+        if raw_priority and isinstance(raw_priority, list):
+            self.priority_keywords = [str(k).strip().lower() for k in raw_priority if str(k).strip()]
+        else:
+            self.priority_keywords = []
+
         # Tracked targets
         self.categories = config_data.get("categories") or []
         self.products = config_data.get("products") or []
+
+    def is_priority_product(self, title: str, url: str) -> bool:
+        """
+        Determines whether a product is a VIP priority target.
+        Matches configured priority keywords (e.g. 7800x3d, 9800x3d)
+        or direct URL inclusions in tracked products list.
+        """
+        text = f"{title} {url}".lower()
+        for kw in self.priority_keywords:
+            if kw and kw in text:
+                return True
+
+        # Check if explicitly tracked in products list
+        url_clean = url.split("?")[0].rstrip("/")
+        for p in self.products:
+            p_url = (p.get("url") if isinstance(p, dict) else str(p)).split("?")[0].rstrip("/")
+            if p_url and p_url in url_clean:
+                return True
+        return False
+
+    def is_qualified_discount(
+        self,
+        title: str,
+        url: str,
+        old_price: float,
+        new_price: float,
+    ) -> Tuple[bool, bool]:
+        """
+        Evaluates whether a detected price drop is qualified for notification.
+        Returns a tuple: (is_qualified: bool, is_vip: bool).
+
+        Rules:
+        1. VIP Fast-Track (Ryzen 7800X3D, 9800X3D, explicit products):
+           - Any real drop (saving >= 50 TL and drop >= 0.5%) triggers an instant VIP alert.
+        2. Glitch / Deep Drop:
+           - Drop >= 25% and saving >= 100 TL triggers immediately (abnormal deal or price error).
+        3. High-Ticket Products (old_price >= 30,000 TL, e.g. Prebuilt PCs, RTX 5080/5090):
+           - Eliminates low-percentage noise: requires discount_pct >= max(5.0, self.min_discount_percent)
+             AND saving >= max(1500.0, self.min_discount_tl).
+        4. Standard Catalog Products (old_price < 30,000 TL):
+           - Requires BOTH minimum percentage (>= self.min_discount_percent)
+             AND minimum nominal savings (>= min(self.min_discount_tl, 250.0)).
+        """
+        if old_price <= 0 or new_price <= 0 or new_price >= old_price:
+            return (False, False)
+
+        saving_tl = old_price - new_price
+        discount_pct = (saving_tl / old_price * 100.0)
+
+        is_vip = self.is_priority_product(title, url)
+
+        # 1. VIP Fast-Track
+        if is_vip:
+            if saving_tl >= 50.0 and discount_pct >= 0.5:
+                return (True, True)
+            return (False, True)
+
+        # 2. Glitch / Deep Discount
+        if discount_pct >= 25.0 and saving_tl >= 100.0:
+            return (True, False)
+
+        # 3. High-Ticket Items (>= 30,000 TL)
+        if old_price >= 30000.0:
+            required_pct = max(5.0, self.min_discount_percent)
+            required_tl = max(1500.0, self.min_discount_tl)
+            if discount_pct >= required_pct and saving_tl >= required_tl:
+                return (True, False)
+            return (False, False)
+
+        # 4. Standard Catalog Items (< 30,000 TL)
+        required_pct = self.min_discount_percent
+        required_tl = min(self.min_discount_tl, 250.0)
+        if discount_pct >= required_pct and saving_tl >= required_tl:
+            return (True, False)
+
+        return (False, False)
 
     def _apply_jitter(self) -> None:
         """Applies a small randomized jitter pause between HTTP requests to prevent rate-limiting."""
@@ -553,6 +636,8 @@ class PriceTrackerEngine:
             store_name = "Amazon"
         elif "incehesap.com" in url_lower:
             store_name = "İncehesap"
+        elif "itopya.com" in url_lower:
+            store_name = "İtopya"
         else:
             store_name = "Vatan Bilgisayar"
 
@@ -645,8 +730,14 @@ class PriceTrackerEngine:
                     saving_tl = old_price - new_price
                     discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
 
-                    # Check minimum threshold criteria (either minimum TL or minimum percent)
-                    if saving_tl >= self.min_discount_tl or discount_pct >= self.min_discount_percent:
+                    is_qualified, is_vip = self.is_qualified_discount(
+                        title=parsed.title,
+                        url=parsed.url,
+                        old_price=old_price,
+                        new_price=new_price,
+                    )
+
+                    if is_qualified:
                         is_lowest = (old_lowest is None or old_lowest <= 0) or (new_price <= old_lowest)
                         self.ui.log_price_drop(
                             title=parsed.title,
@@ -677,12 +768,13 @@ class PriceTrackerEngine:
                             new_price=new_price,
                             is_lowest=is_lowest,
                             fake_analysis=fake_analysis,
+                            is_vip=is_vip,
                         )
                         stats["price_drops"] += 1
                     else:
+                        vip_tag = " [VIP]" if is_vip else ""
                         logger.debug(
-                            f"[Eşik Altı] {parsed.title}: -{saving_tl:.2f} TL (%{discount_pct:.1f}) "
-                            f"< Eşik ({self.min_discount_tl} TL / %{self.min_discount_percent})"
+                            f"[Filtrelendi / Eşik Altı]{vip_tag} {parsed.title}: -{saving_tl:.2f} TL (%{discount_pct:.1f})"
                         )
 
     @staticmethod
