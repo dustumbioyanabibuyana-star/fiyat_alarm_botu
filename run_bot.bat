@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 > nul
-title Fiyat Alarm Botu - Vatan / MediaMarkt / Amazon / Teknosa
+title Fiyat Alarm Botu - Vatan / MediaMarkt / Amazon / Teknosa / İncehesap
 
 echo ========================================================
 echo         FIYAT ALARM BOTU - BASLATICI

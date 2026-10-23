@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Tuple, Any, Union
 
 
 def extract_model_token(title: str) -> Optional[str]:
@@ -90,8 +90,19 @@ class Database:
                 );
             """)
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS custom_targets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url TEXT UNIQUE NOT NULL,
+                    category TEXT DEFAULT '',
+                    target_price REAL,
+                    added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_url ON products(url);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_product_id ON price_history(product_id);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_custom_targets_url ON custom_targets(url);")
             conn.commit()
 
     def record_history(
@@ -174,8 +185,9 @@ class Database:
             if existing is None:
                 is_new_product = True
                 is_price_drop = False
-                lowest_price = effective_price
-                current_price = effective_price
+                has_valid_price = bool(effective_price is not None and effective_price > 0)
+                lowest_price = effective_price if has_valid_price else 0.0
+                current_price = effective_price if has_valid_price else 0.0
 
                 cursor.execute("""
                     INSERT INTO products (
@@ -190,11 +202,12 @@ class Database:
                 ))
                 product_id = cursor.lastrowid
 
-                # Initial history record
-                cursor.execute("""
-                    INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
-                    VALUES (?, ?, ?, ?)
-                """, (product_id, effective_price, campaign_name, now_str))
+                # Initial history record only if price is valid (> 0)
+                if has_valid_price:
+                    cursor.execute("""
+                        INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
+                        VALUES (?, ?, ?, ?)
+                    """, (product_id, effective_price, campaign_name, now_str))
 
             else:
                 is_new_product = False
@@ -202,8 +215,28 @@ class Database:
                 old_lowest_price = existing["lowest_price"]
                 product_id = existing["id"]
 
-                is_price_drop = bool(effective_price < old_current_price)
-                new_lowest_price = min(old_lowest_price, effective_price)
+                has_valid_price = bool(effective_price is not None and effective_price > 0)
+                if has_valid_price:
+                    is_price_drop = bool(
+                        old_current_price is not None
+                        and old_current_price > 0
+                        and effective_price < old_current_price
+                    )
+                    new_lowest_price = (
+                        min(old_lowest_price, effective_price)
+                        if (old_lowest_price is not None and old_lowest_price > 0)
+                        else effective_price
+                    )
+                    saved_current_price = effective_price
+                else:
+                    is_price_drop = False
+                    new_lowest_price = old_lowest_price
+                    saved_current_price = (
+                        old_current_price
+                        if (old_current_price is not None and old_current_price > 0)
+                        else 0.0
+                    )
+
                 prod_category = category if category else existing["category"]
 
                 cursor.execute("""
@@ -221,12 +254,12 @@ class Database:
                     WHERE id = ?
                 """, (
                     title, store, prod_category,
-                    effective_price, normal_price, campaign_price, campaign_name,
+                    saved_current_price, normal_price, campaign_price, campaign_name,
                     new_lowest_price, stock_int, now_str, product_id
                 ))
 
-                # Record history if price changed
-                if effective_price != old_current_price:
+                # Record history only if valid price changed
+                if has_valid_price and effective_price != old_current_price:
                     cursor.execute("""
                         INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
                         VALUES (?, ?, ?, ?)
@@ -288,3 +321,72 @@ class Database:
                 "min_price": min_price,
                 "avg_price": avg_price,
             }
+
+    def delete_product(self, url_or_id: Union[int, str]) -> bool:
+        """Deletes a product and its associated price history by id or url."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            is_id = False
+            if isinstance(url_or_id, int):
+                is_id = True
+            elif isinstance(url_or_id, str) and url_or_id.isdigit():
+                is_id = True
+
+            if is_id:
+                cursor.execute("DELETE FROM products WHERE id = ?", (int(url_or_id),))
+            else:
+                cursor.execute("DELETE FROM products WHERE url = ?", (str(url_or_id),))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def search_products(self, query: str, limit: int = 15) -> List[Dict[str, Any]]:
+        """Searches products by title or url."""
+        pattern = f"%{query.strip()}%"
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT * FROM products
+                WHERE title LIKE ? OR url LIKE ?
+                ORDER BY current_price ASC
+                LIMIT ?
+            """, (pattern, pattern, limit))
+            return [dict(r) for r in cursor.fetchall()]
+
+    def add_custom_target(
+        self,
+        url: str,
+        category: str = "",
+        target_price: Optional[float] = None
+    ) -> bool:
+        """Adds a custom tracking target (product or category) if not already present."""
+        clean_url = url.strip()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute("""
+                    INSERT INTO custom_targets (url, category, target_price)
+                    VALUES (?, ?, ?)
+                """, (clean_url, category.strip(), target_price))
+                conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def get_custom_targets(self) -> List[Dict[str, Any]]:
+        """Returns all dynamically tracked custom targets."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM custom_targets ORDER BY id ASC")
+            return [dict(r) for r in cursor.fetchall()]
+
+    def delete_custom_target(self, url_or_id: Union[int, str]) -> bool:
+        """Removes a custom tracking target by url or id."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            is_id = isinstance(url_or_id, int) or (isinstance(url_or_id, str) and url_or_id.isdigit())
+            if is_id:
+                cursor.execute("DELETE FROM custom_targets WHERE id = ?", (int(url_or_id),))
+            else:
+                cursor.execute("DELETE FROM custom_targets WHERE url = ?", (str(url_or_id),))
+            conn.commit()
+            return cursor.rowcount > 0

@@ -1,3 +1,4 @@
+import threading
 """
 MediaMarkt Scraper Module.
 Parses category pages and single product pages from mediamarkt.com.tr.
@@ -6,12 +7,19 @@ Accurately captures base prices and 'sepette indirim' (mms-promoflag) basket dis
 """
 
 import re
+import time
 from typing import List, Optional
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup, Tag
 from curl_cffi import requests as cffi_requests
 
-from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
+try:
+    from .base import BaseScraper, ParsedProduct
+except (ImportError, ValueError):
+    try:
+        from scrapers.base import BaseScraper, ParsedProduct
+    except (ImportError, ValueError):
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
 
 
 class MediaMarktScraper(BaseScraper):
@@ -21,10 +29,22 @@ class MediaMarktScraper(BaseScraper):
 
     def __init__(self, session=None) -> None:
         super().__init__()
-        self.cffi_session = cffi_requests.Session(impersonate="chrome124")
+        self._local = threading.local()
+
+    @property
+    def cffi_session(self):
+        if not hasattr(self._local, "session") or self._local.session is None:
+            self._local.session = cffi_requests.Session(impersonate="chrome124")
+        return self._local.session
+
+    @cffi_session.setter
+    def cffi_session(self, val):
+        if not hasattr(self, "_local"):
+            self._local = threading.local()
+        self._local.session = val
 
     def fetch_html(self, url: str, headers: Optional[dict] = None) -> str:
-        """Fetches raw HTML from MediaMarkt using curl_cffi."""
+        """Fetches raw HTML from MediaMarkt using curl_cffi with automatic retry and requests fallback."""
         req_headers = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
@@ -36,9 +56,31 @@ class MediaMarktScraper(BaseScraper):
             "Upgrade-Insecure-Requests": "1",
             **(headers or {}),
         }
-        resp = self.cffi_session.get(url, headers=req_headers, timeout=20)
-        resp.raise_for_status()
-        return resp.text
+        last_err = None
+        for attempt in range(1, 4):
+            try:
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=25, verify=False)
+                resp.raise_for_status()
+                return resp.text
+            except Exception as e:
+                last_err = e
+                # Fallback to standard requests (uses Windows OS native DNS resolver)
+                try:
+                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15, verify=False)
+                    resp.raise_for_status()
+                    return resp.text
+                except Exception as inner_e:
+                    last_err = inner_e
+
+                # Reset curl session for next attempt
+                try:
+                    self.cffi_session = cffi_requests.Session(impersonate="chrome124")
+                except Exception:
+                    pass
+
+                if attempt < 3:
+                    time.sleep(1.5)
+        raise last_err
 
     def clean_price(self, price_str: str) -> float:
         """

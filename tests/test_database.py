@@ -151,6 +151,48 @@ def test_upsert_price_same_or_higher(temp_db):
     assert prod_higher["lowest_price"] == 5000.0  # lowest preserved!
 
 
+def test_zero_or_negative_price_never_triggers_drop_or_corrupts_lowest(temp_db):
+    """
+    Test edge-case protection:
+    If a product becomes unpriced (price=0.0 or None), it must NEVER be detected as
+    a price drop, must not overwrite lowest_price with 0, and must not log to price_history.
+    """
+    # 1. Product exists at 17,459 TL
+    prod, is_new, is_drop = temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/xpg-ram.html",
+        title="XPG 16GB DDR5 6000MHz",
+        store="Vatan Bilgisayar",
+        normal_price=17459.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=True,
+    )
+    assert is_new is True
+    assert prod["current_price"] == 17459.0
+    assert prod["lowest_price"] == 17459.0
+
+    # 2. Product scraped with 0.0 TL (e.g. out of stock / missing price badge)
+    prod_zero, is_new_zero, is_drop_zero = temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/xpg-ram.html",
+        title="XPG 16GB DDR5 6000MHz",
+        store="Vatan Bilgisayar",
+        normal_price=0.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=False,
+    )
+    assert is_new_zero is False
+    assert is_drop_zero is False  # Must NOT trigger 100% price drop!
+    assert prod_zero["current_price"] == 17459.0  # Retains last known positive price
+    assert prod_zero["lowest_price"] == 17459.0  # Lowest must NOT be 0!
+    assert prod_zero["is_in_stock"] == 0
+
+    # History should still only have the initial 17,459 record
+    hist = temp_db.get_product_history(prod["id"])
+    assert len(hist) == 1
+    assert hist[0]["price"] == 17459.0
+
+
 def test_upsert_stock_status_change(temp_db):
     """Test stock status update (in stock -> out of stock -> in stock)."""
     # In stock initially
@@ -320,5 +362,107 @@ def test_find_peer_benchmark(temp_db):
     assert benchmark["count"] == 2
     assert benchmark["min_price"] == 390000.0
     assert benchmark["avg_price"] == 400000.0
+
+
+def test_delete_product_by_id_and_url(temp_db):
+    """Tests product deletion by ID and by URL."""
+    prod1, _, _ = temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/item1.html",
+        title="Item 1",
+        store="Vatan",
+        normal_price=1000.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=True,
+    )
+    prod2, _, _ = temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/item2.html",
+        title="Item 2",
+        store="Vatan",
+        normal_price=2000.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=True,
+    )
+
+    # Delete by ID
+    assert temp_db.delete_product(prod1["id"]) is True
+    assert temp_db.get_product_by_url(prod1["url"]) is None
+    # Deleting again returns False
+    assert temp_db.delete_product(prod1["id"]) is False
+
+    # Delete by URL
+    assert temp_db.delete_product(prod2["url"]) is True
+    assert temp_db.get_product_by_url(prod2["url"]) is None
+    assert temp_db.delete_product("https://nonexistent.com") is False
+
+
+def test_search_products(temp_db):
+    """Tests full-text LIKE search for products by title or url."""
+    temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/rtx-5080.html",
+        title="MSI GeForce RTX 5080 Ventus",
+        store="Vatan",
+        normal_price=60000.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=True,
+    )
+    temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/rtx-5090.html",
+        title="ASUS ROG Strix RTX 5090 Gaming",
+        store="Vatan",
+        normal_price=120000.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=True,
+    )
+    temp_db.upsert_product(
+        url="https://www.vatanbilgisayar.com/ryzen-7800x3d.html",
+        title="AMD Ryzen 7 7800X3D Processor",
+        store="Vatan",
+        normal_price=18000.0,
+        campaign_price=None,
+        campaign_name=None,
+        is_in_stock=True,
+    )
+
+    # Search for "5090"
+    results = temp_db.search_products("5090")
+    assert len(results) == 1
+    assert "5090" in results[0]["title"]
+
+    # Search for "RTX" -> 2 items ordered by price
+    rtx_results = temp_db.search_products("RTX")
+    assert len(rtx_results) == 2
+    assert rtx_results[0]["current_price"] <= rtx_results[1]["current_price"]
+
+    # Search for non-existent
+    assert len(temp_db.search_products("Playstation")) == 0
+
+
+def test_custom_targets_crud(temp_db):
+    """Tests adding, retrieving, and deleting custom targets for dynamic tracking."""
+    # Add target
+    ok = temp_db.add_custom_target(
+        url="https://www.vatanbilgisayar.com/custom-cat/",
+        category="Özel Kategori",
+        target_price=25000.0,
+    )
+    assert ok is True
+
+    targets = temp_db.get_custom_targets()
+    assert len(targets) == 1
+    assert targets[0]["url"] == "https://www.vatanbilgisayar.com/custom-cat/"
+    assert targets[0]["target_price"] == 25000.0
+
+    # Duplicate add should return False or update
+    assert temp_db.add_custom_target("https://www.vatanbilgisayar.com/custom-cat/") is False
+
+    # Delete target
+    deleted = temp_db.delete_custom_target("https://www.vatanbilgisayar.com/custom-cat/")
+    assert deleted is True
+    assert len(temp_db.get_custom_targets()) == 0
+
 
 

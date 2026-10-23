@@ -5,6 +5,7 @@ restock alerts, Telegram notifications, and continuous polling loops.
 """
 
 import argparse
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -12,6 +13,12 @@ import random
 import sys
 import time
 from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlparse
+import warnings
+import urllib3
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
 
 # Ensure repository root is in sys.path so scripts can be run from any directory
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -20,24 +27,64 @@ if _REPO_ROOT not in sys.path:
 
 import yaml
 
-try:
+if __package__:
     from .database import Database
     from .notifier import TelegramNotifier
+    from .telegram_bot import TelegramBotService
     from .scrapers.base import ParsedProduct
     from .scrapers.vatan import VatanScraper
     from .scrapers.teknosa import TeknosaScraper
     from .scrapers.mediamarkt import MediaMarktScraper
     from .scrapers.amazon import AmazonScraper
-except (ImportError, ValueError):
+    from .scrapers.incehesap import IncehesapScraper
+else:
     from database import Database
     from notifier import TelegramNotifier
+    from telegram_bot import TelegramBotService
     from scrapers.base import ParsedProduct
     from scrapers.vatan import VatanScraper
     from scrapers.teknosa import TeknosaScraper
     from scrapers.mediamarkt import MediaMarktScraper
     from scrapers.amazon import AmazonScraper
+    from scrapers.incehesap import IncehesapScraper
 
 logger = logging.getLogger("fiyat_alarm_botu.main")
+
+
+def _resolve_file_path(candidate: Optional[str], default_filename: str) -> str:
+    """
+    Robust path resolver.
+    If candidate is explicitly specified (not None and not a default placeholder), respects candidate.
+    Otherwise searches cwd, script directory, subfolder, and parent.
+    """
+    if candidate:
+        if os.path.exists(candidate):
+            return str(Path(candidate).resolve())
+        # If candidate is a custom path (e.g. from tests or CLI), respect it
+        if candidate not in (f"fiyat_alarm_botu/{default_filename}", default_filename):
+            return candidate
+
+    # Try default_filename in current working directory
+    if os.path.exists(default_filename):
+        return str(Path(default_filename).resolve())
+
+    # Try in script directory
+    script_dir = Path(__file__).resolve().parent
+    script_path = script_dir / default_filename
+    if script_path.exists():
+        return str(script_path.resolve())
+
+    # Try in subfolder 'fiyat_alarm_botu'
+    sub_path = script_dir / "fiyat_alarm_botu" / default_filename
+    if sub_path.exists():
+        return str(sub_path.resolve())
+
+    # Try in parent directory
+    parent_path = script_dir.parent / default_filename
+    if parent_path.exists():
+        return str(parent_path.resolve())
+
+    return candidate or default_filename
 
 
 class ColoredConsoleFormatter(logging.Formatter):
@@ -64,6 +111,7 @@ class ColoredConsoleFormatter(logging.Formatter):
         "[Amazon]": YELLOW,
         "[MediaMarkt]": RED,
         "[Teknosa]": MAGENTA,
+        "[İncehesap]": BLUE,
     }
 
     def __init__(self, use_color: bool = True) -> None:
@@ -242,17 +290,32 @@ class ConsoleDashboard:
         )
         logger.info(border)
 
+    def countdown_tick(self, remaining: int) -> None:
+        """Renders an in-place single tick of the countdown timer."""
+        if not self.is_interactive:
+            return
+        line = f"{self.GRAY}[Bekleniyor] Sonraki taramaya {remaining} saniye... (Durdurmak için Ctrl+C){self.RESET}"
+        padding = " " * max(0, self._last_line_len - len(line))
+        sys.stdout.write(f"\r{line}{padding}")
+        sys.stdout.flush()
+        self._last_line_len = len(line)
+
+    def print_inline(self, text: str) -> None:
+        """Prints text in-place on the current terminal line."""
+        if not self.is_interactive:
+            return
+        padding = " " * max(0, self._last_line_len - len(text))
+        sys.stdout.write(f"\r{text}{padding}")
+        sys.stdout.flush()
+        self._last_line_len = len(text)
+
     def countdown(self, seconds: int) -> None:
         if not self.is_interactive:
             time.sleep(seconds)
             return
 
         for remaining in range(seconds, 0, -1):
-            line = f"{self.GRAY}[Bekleniyor] Sonraki taramaya {remaining} saniye... (Durdurmak için Ctrl+C){self.RESET}"
-            padding = " " * max(0, self._last_line_len - len(line))
-            sys.stdout.write(f"\r{line}{padding}")
-            sys.stdout.flush()
-            self._last_line_len = len(line)
+            self.countdown_tick(remaining)
             time.sleep(1)
         self.clear_progress()
 
@@ -262,15 +325,15 @@ class PriceTrackerEngine:
 
     def __init__(
         self,
-        config_path: str = "fiyat_alarm_botu/config.yaml",
+        config_path: str = "config.yaml",
         db_path: Optional[str] = None,
         db: Optional[Database] = None,
         scraper: Optional[Any] = None,
         notifier: Optional[TelegramNotifier] = None,
         ui: Optional[ConsoleDashboard] = None,
     ) -> None:
-        self.config_path = config_path
-        self._load_config(config_path)
+        self.config_path = _resolve_file_path(config_path, "config.yaml")
+        self._load_config(self.config_path)
         self.ui = ui if ui is not None else ConsoleDashboard()
 
         # Database initialization
@@ -278,12 +341,7 @@ class PriceTrackerEngine:
             self.db = db
             self.db.init_db()
         else:
-            final_db_path = db_path
-            if not final_db_path:
-                if os.path.exists("fiyat_alarm_botu") or not os.path.exists("config.yaml"):
-                    final_db_path = "fiyat_alarm_botu/price_tracker.db"
-                else:
-                    final_db_path = "price_tracker.db"
+            final_db_path = _resolve_file_path(db_path, "price_tracker.db")
             self.db = Database(final_db_path)
             self.db.init_db()
 
@@ -294,6 +352,7 @@ class PriceTrackerEngine:
         self.teknosa_scraper = TeknosaScraper()
         self.mediamarkt_scraper = MediaMarktScraper()
         self.amazon_scraper = AmazonScraper()
+        self.incehesap_scraper = IncehesapScraper()
 
         # Notifier initialization
         if notifier is not None:
@@ -303,6 +362,34 @@ class PriceTrackerEngine:
                 bot_token=self.telegram_bot_token,
                 chat_id=self.telegram_chat_id,
             )
+
+        # Telegram interactive service (Phase 2 Two-Way Bot)
+        self.telegram_bot = TelegramBotService(
+            notifier=self.notifier,
+            db=self.db,
+            engine=self,
+        )
+
+        # Merge dynamically added targets from database
+        try:
+            custom_targets = self.db.get_custom_targets()
+            existing_urls = {p.get("url") if isinstance(p, dict) else str(p) for p in self.products}
+            for ct in custom_targets:
+                if ct["url"] not in existing_urls:
+                    self.products.append({
+                        "url": ct["url"],
+                        "category": ct.get("category") or "Özel Takip",
+                        "notify_restock": True,
+                    })
+                    existing_urls.add(ct["url"])
+                    if ct.get("target_price"):
+                        self.target_alerts.append({
+                            "keyword": ct["url"].split("/")[-1].replace(".html", "").replace("-", " "),
+                            "max_price": float(ct["target_price"]),
+                            "label": "Kullanıcı Hedefi",
+                        })
+        except Exception as e:
+            logger.debug(f"Özel takip hedefleri yüklenirken hata: {e}")
 
         # Determine baseline status: if DB has 0 products, first run is a baseline seeding run
         existing_products = self.db.get_all_products()
@@ -336,19 +423,26 @@ class PriceTrackerEngine:
             return self.mediamarkt_scraper
         if "amazon.com" in url_lower:
             return self.amazon_scraper
+        if "incehesap.com" in url_lower:
+            return self.incehesap_scraper
         return self.vatan_scraper
 
     def _load_config(self, config_path: str) -> None:
         """Loads configuration from YAML file or falls back to safe defaults."""
         config_data: Dict[str, Any] = {}
-        target_path = Path(config_path)
+        resolved_path = _resolve_file_path(config_path, "config.yaml")
+        target_path = Path(resolved_path)
 
-        # Only attempt directory-relative fallback if the default config path was used
-        if not target_path.exists() and config_path in ("fiyat_alarm_botu/config.yaml", "config.yaml"):
-            if Path("config.yaml").exists():
-                target_path = Path("config.yaml")
-            elif (Path(__file__).parent / "config.yaml").exists():
-                target_path = Path(__file__).parent / "config.yaml"
+        if not target_path.exists():
+            # If config.yaml is not found, check if config.example.yaml exists only for default paths
+            if config_path in ("fiyat_alarm_botu/config.yaml", "config.yaml"):
+                example_path = _resolve_file_path(None, "config.example.yaml")
+                if os.path.exists(example_path):
+                    target_path = Path(example_path)
+                    logger.warning(
+                        f"Yapılandırma dosyası ({config_path}) bulunamadı. "
+                        f"Örnek şablon yüklendi: {example_path}"
+                    )
 
         if target_path.exists():
             try:
@@ -356,6 +450,7 @@ class PriceTrackerEngine:
                     loaded = yaml.safe_load(f)
                     if isinstance(loaded, dict):
                         config_data = loaded
+                self.config_path = str(target_path)
             except Exception as e:
                 logger.error(f"Yapılandırma dosyası okunurken hata oluştu ({target_path}): {e}")
         else:
@@ -369,6 +464,7 @@ class PriceTrackerEngine:
         # General engine settings
         settings = config_data.get("settings") or {}
         self.interval_seconds = int(settings.get("interval_seconds", 300))
+        self.interval_jitter_range = int(settings.get("interval_jitter_range", 0))
         self.min_discount_tl = float(settings.get("min_discount_tl", 100.0))
         self.min_discount_percent = float(settings.get("min_discount_percent", 1.0))
         self.request_timeout = int(settings.get("request_timeout_seconds", 15))
@@ -391,6 +487,21 @@ class PriceTrackerEngine:
         if self.jitter_max > 0:
             delay = random.uniform(self.jitter_min, self.jitter_max)
             time.sleep(delay)
+
+    async def _apply_jitter_async(self) -> None:
+        """Applies a non-blocking randomized jitter pause between HTTP requests."""
+        if self.jitter_max > 0:
+            delay = random.uniform(self.jitter_min, self.jitter_max)
+            await asyncio.sleep(delay)
+
+    def get_next_interval(self) -> int:
+        """Calculates randomized delay for the next cycle to mimic natural human behavior."""
+        jitter_range = getattr(self, "interval_jitter_range", 0)
+        if jitter_range > 0:
+            low = max(30, self.interval_seconds - jitter_range)
+            high = self.interval_seconds + jitter_range
+            return random.randint(low, high)
+        return self.interval_seconds
 
     def _process_product(
         self,
@@ -427,6 +538,8 @@ class PriceTrackerEngine:
             store_name = "MediaMarkt"
         elif "amazon.com" in url_lower:
             store_name = "Amazon"
+        elif "incehesap.com" in url_lower:
+            store_name = "İncehesap"
         else:
             store_name = "Vatan Bilgisayar"
 
@@ -506,36 +619,52 @@ class PriceTrackerEngine:
                 else:
                     logger.debug(f"[Stok Bildirimi Atlandı] {parsed.title} için notify_restock kapalı.")
 
-            # 2. Price drop alert (price decreased)
-            if is_price_drop and old_price is not None:
+            # 2. Price drop alert (price decreased to a valid positive price)
+            if is_price_drop and old_price is not None and old_price > 0:
                 new_price = float(updated_row["current_price"])
-                saving_tl = old_price - new_price
-                discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
+                if new_price > 0:
+                    saving_tl = old_price - new_price
+                    discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
 
-                # Check minimum threshold criteria (either minimum TL or minimum percent)
-                if saving_tl >= self.min_discount_tl or discount_pct >= self.min_discount_percent:
-                    is_lowest = (old_lowest is None) or (new_price <= old_lowest)
-                    self.ui.log_price_drop(
-                        title=parsed.title,
-                        store=updated_row.get("store", "Bilinmiyor"),
-                        old_price=old_price,
-                        new_price=new_price,
-                        saving=saving_tl,
-                        pct=discount_pct,
-                        url=parsed.url,
-                    )
-                    self.notifier.send_price_drop(
-                        updated_row,
-                        old_price=old_price,
-                        new_price=new_price,
-                        is_lowest=is_lowest,
-                    )
-                    stats["price_drops"] += 1
-                else:
-                    logger.debug(
-                        f"[Eşik Altı] {parsed.title}: -{saving_tl:.2f} TL (%{discount_pct:.1f}) "
-                        f"< Eşik ({self.min_discount_tl} TL / %{self.min_discount_percent})"
-                    )
+                    # Check minimum threshold criteria (either minimum TL or minimum percent)
+                    if saving_tl >= self.min_discount_tl or discount_pct >= self.min_discount_percent:
+                        is_lowest = (old_lowest is None or old_lowest <= 0) or (new_price <= old_lowest)
+                        self.ui.log_price_drop(
+                            title=parsed.title,
+                            store=updated_row.get("store", "Bilinmiyor"),
+                            old_price=old_price,
+                            new_price=new_price,
+                            saving=saving_tl,
+                            pct=discount_pct,
+                            url=parsed.url,
+                        )
+                        try:
+                            if __package__:
+                                from .analytics import analyze_discount
+                            else:
+                                from analytics import analyze_discount
+                            fake_analysis = analyze_discount(
+                                db=self.db,
+                                product_id=updated_row["id"],
+                                new_price=new_price,
+                                claimed_old_price=old_price,
+                            )
+                        except Exception:
+                            fake_analysis = None
+
+                        self.notifier.send_price_drop(
+                            updated_row,
+                            old_price=old_price,
+                            new_price=new_price,
+                            is_lowest=is_lowest,
+                            fake_analysis=fake_analysis,
+                        )
+                        stats["price_drops"] += 1
+                    else:
+                        logger.debug(
+                            f"[Eşik Altı] {parsed.title}: -{saving_tl:.2f} TL (%{discount_pct:.1f}) "
+                            f"< Eşik ({self.min_discount_tl} TL / %{self.min_discount_percent})"
+                        )
 
     @staticmethod
     def interleave_targets(targets: List[Any]) -> List[Any]:
@@ -559,6 +688,20 @@ class PriceTrackerEngine:
                 if not grouped[domain]:
                     del grouped[domain]
         return interleaved
+
+    @staticmethod
+    def get_store_label(url: str) -> str:
+        """Returns clean display name for a retailer store URL."""
+        u = url.lower()
+        if "mediamarkt" in u:
+            return "MediaMarkt"
+        if "amazon" in u:
+            return "Amazon"
+        if "teknosa" in u:
+            return "Teknosa"
+        if "incehesap" in u:
+            return "İncehesap"
+        return "Vatan"
 
     def run_cycle(self) -> Dict[str, int]:
         """
@@ -593,12 +736,7 @@ class PriceTrackerEngine:
                 continue
 
             current_target_idx += 1
-            store_label = (
-                "MediaMarkt" if "mediamarkt" in url.lower()
-                else ("Amazon" if "amazon" in url.lower()
-                else ("Teknosa" if "teknosa" in url.lower()
-                else "Vatan"))
-            )
+            store_label = self.get_store_label(url)
 
             self.ui.update_progress(
                 store=store_label,
@@ -621,8 +759,8 @@ class PriceTrackerEngine:
                         notify_restock=self.notify_on_restock_categories,
                     )
             except Exception as e:
-                if "bakım" in str(e).lower() or "403" in str(e).lower():
-                    self.ui.log_warning(f"[{store_label}] Site bakımda olduğu için atlandı: {category_name or url}")
+                if any(k in str(e).lower() for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
+                    self.ui.log_warning(f"[{store_label}] Site geçici koruma/Cloudflare modunda olduğu için atlandı: {category_name or url}")
                 else:
                     self.ui.log_error(f"[{store_label}] Kategori taranırken hata oluştu ({url}): {e}")
                 stats["errors"] += 1
@@ -638,12 +776,7 @@ class PriceTrackerEngine:
                 continue
 
             current_target_idx += 1
-            store_label = (
-                "MediaMarkt" if "mediamarkt" in url.lower()
-                else ("Amazon" if "amazon" in url.lower()
-                else ("Teknosa" if "teknosa" in url.lower()
-                else "Vatan"))
-            )
+            store_label = self.get_store_label(url)
 
             self.ui.update_progress(
                 store=store_label,
@@ -665,8 +798,8 @@ class PriceTrackerEngine:
                         notify_restock=notify_restock,
                     )
             except Exception as e:
-                if "bakım" in str(e).lower() or "403" in str(e).lower():
-                    self.ui.log_warning(f"[{store_label}] Ürün sayfası bakımda olduğu için atlandı: {category_name or url}")
+                if "bakım" in str(e).lower() or "403" in str(e).lower() or "503" in str(e).lower():
+                    self.ui.log_warning(f"[{store_label}] Ürün sayfası geçici koruma/503 modunda olduğu için atlandı: {category_name or url}")
                 else:
                     self.ui.log_error(f"[{store_label}] Ürün sayfası taranırken hata oluştu ({url}): {e}")
                 stats["errors"] += 1
@@ -698,13 +831,232 @@ class PriceTrackerEngine:
 
         return stats
 
-    def run_forever(self, max_cycles: Optional[int] = None) -> None:
+    async def run_cycle_async(self, max_concurrency_per_domain: int = 2) -> Dict[str, int]:
+        """
+        Executes a single end-to-end scanning cycle asynchronously (v2 Turbo Engine):
+        - Scrapes configured category and direct product pages concurrently across stores.
+        - Limits concurrency per retail domain using asyncio.Semaphore to avoid rate-limiting.
+        - Safely serializes database updates using asyncio.Lock.
+        - Isolates errors so a single retail failure does not abort other store scans.
+        - Returns execution statistics dictionary.
+        """
+        stats: Dict[str, int] = {
+            "scanned_categories": 0,
+            "scanned_products": 0,
+            "price_drops": 0,
+            "new_products": 0,
+            "restocks": 0,
+            "errors": 0,
+        }
+
+        was_baseline = self.is_baseline_run
+        self._cycle_seen_prices.clear()
+
+        domain_semaphores: Dict[str, asyncio.Semaphore] = {}
+        db_lock = asyncio.Lock()
+
+        def _get_domain(u: str) -> str:
+            try:
+                return urlparse(u).netloc.lower() or "other"
+            except Exception:
+                return "other"
+
+        interleaved_categories = self.interleave_targets(self.categories)
+        interleaved_products = self.interleave_targets(self.products)
+        total_targets = len(interleaved_categories) + len(interleaved_products)
+        completed_targets = 0
+
+        async def _scrape_category(cat_item: Any) -> None:
+            nonlocal completed_targets
+            url = cat_item.get("url") if isinstance(cat_item, dict) else str(cat_item)
+            category_name = cat_item.get("category", "") if isinstance(cat_item, dict) else ""
+            if not url:
+                return
+
+            domain = _get_domain(url)
+            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(max_concurrency_per_domain))
+            store_label = self.get_store_label(url)
+
+            try:
+                async with sem:
+                    def _fetch():
+                        active_scraper = self.get_scraper_for_url(url)
+                        html = active_scraper.fetch_html(url)
+                        return active_scraper.parse_category_page(html)
+
+                    products = await asyncio.to_thread(_fetch)
+
+                    async with db_lock:
+                        stats["scanned_categories"] += 1
+                        for prod in products:
+                            self._process_product(
+                                prod,
+                                category=category_name,
+                                stats=stats,
+                                notify_restock=self.notify_on_restock_categories,
+                            )
+            except Exception as e:
+                async with db_lock:
+                    stats["errors"] += 1
+                if any(k in str(e).lower() for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
+                    self.ui.log_warning(f"[{store_label}] Site geçici koruma/Cloudflare modunda olduğu için atlandı: {category_name or url}")
+                else:
+                    self.ui.log_error(f"[{store_label}] Kategori taranırken hata oluştu ({url}): {e}")
+            finally:
+                async with db_lock:
+                    completed_targets += 1
+                    self.ui.update_progress(
+                        store=store_label,
+                        target_name=category_name or "Genel Kategori",
+                        current=completed_targets,
+                        total=total_targets,
+                        product_count=self._get_product_count(),
+                    )
+                await self._apply_jitter_async()
+
+        async def _scrape_product(prod_item: Any) -> None:
+            nonlocal completed_targets
+            url = prod_item.get("url") if isinstance(prod_item, dict) else str(prod_item)
+            category_name = prod_item.get("category", "") if isinstance(prod_item, dict) else ""
+            notify_restock = bool(prod_item.get("notify_restock", False)) if isinstance(prod_item, dict) else False
+            if not url:
+                return
+
+            domain = _get_domain(url)
+            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(max_concurrency_per_domain))
+            store_label = self.get_store_label(url)
+
+            try:
+                async with sem:
+                    def _fetch():
+                        active_scraper = self.get_scraper_for_url(url)
+                        html = active_scraper.fetch_html(url)
+                        return active_scraper.parse_product_page(html, url=url)
+
+                    prod = await asyncio.to_thread(_fetch)
+
+                    if prod:
+                        async with db_lock:
+                            self._process_product(
+                                prod,
+                                category=category_name,
+                                stats=stats,
+                                notify_restock=notify_restock,
+                            )
+            except Exception as e:
+                async with db_lock:
+                    stats["errors"] += 1
+                if "bakım" in str(e).lower() or "403" in str(e).lower() or "503" in str(e).lower():
+                    self.ui.log_warning(f"[{store_label}] Ürün sayfası geçici koruma/503 modunda olduğu için atlandı: {category_name or url}")
+                else:
+                    self.ui.log_error(f"[{store_label}] Ürün sayfası taranırken hata oluştu ({url}): {e}")
+            finally:
+                async with db_lock:
+                    completed_targets += 1
+                    self.ui.update_progress(
+                        store=store_label,
+                        target_name=f"Özel: {category_name or 'Ürün'}",
+                        current=completed_targets,
+                        total=total_targets,
+                        product_count=self._get_product_count(),
+                    )
+                await self._apply_jitter_async()
+
+        tasks = [
+            asyncio.create_task(_scrape_category(c))
+            for c in interleaved_categories
+        ] + [
+            asyncio.create_task(_scrape_product(p))
+            for p in interleaved_products
+        ]
+
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        self.ui.clear_progress()
+
+        if was_baseline:
+            logger.info(
+                f"{stats['new_products']} ürün taban fiyat olarak kaydedildi. "
+                "Sonraki döngülerde yeni ürün ve indirim bildirimleri aktif olacak."
+            )
+            self.is_baseline_run = False
+
+        try:
+            with open("durum.txt", "w", encoding="utf-8") as f:
+                f.write(
+                    f"Son Tarama: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"Durum: AKTİF (Çalışıyor - v2 Async Turbo)\n"
+                    f"Kayıtlı Ürün: {self._get_product_count()}\n"
+                    f"Son İndirim Sayısı: {stats['price_drops']}\n"
+                    f"Son Hata Sayısı: {stats['errors']}\n"
+                )
+        except Exception:
+            pass
+
+        return stats
+
+    async def _run_forever_async(self, max_cycles: Optional[int] = None) -> None:
+        """Runs async polling loop alongside real-time Telegram listener."""
+        stop_event = asyncio.Event()
+        tg_task = None
+        if self.notifier.is_configured():
+            tg_task = asyncio.create_task(self.telegram_bot.run_listener_async(stop_event))
+
+        cycle_count = 0
+        try:
+            while max_cycles is None or cycle_count < max_cycles:
+                cycle_count += 1
+                try:
+                    self._load_config(self.config_path)
+                except Exception as e:
+                    logger.warning(f"Yapılandırma dosyası yeniden yüklenirken hata: {e}")
+                start_time = time.time()
+                self.ui.log_banner(
+                    f"Tarama Döngüsü #{cycle_count} Başlatıldı "
+                    f"({len(self.categories)} Kategori / {len(self.products)} Özel Ürün)"
+                )
+                try:
+                    stats = await self.run_cycle_async()
+                    elapsed = time.time() - start_time
+                    self.ui.log_cycle_summary(
+                        cycle_num=cycle_count,
+                        elapsed=elapsed,
+                        products=stats['scanned_products'],
+                        drops=stats['price_drops'],
+                        errors=stats['errors'],
+                    )
+                except Exception as e:
+                    logger.error(f"Döngü #{cycle_count} sırasında hata oluştu: {e}", exc_info=True)
+
+                if max_cycles is not None and cycle_count >= max_cycles:
+                    break
+
+                sleep_duration = self.get_next_interval()
+                for remaining in range(sleep_duration, 0, -1):
+                    if stop_event.is_set():
+                        break
+                    self.ui.countdown_tick(remaining)
+                    await asyncio.sleep(1)
+                self.ui.clear_progress()
+        finally:
+            stop_event.set()
+            if tg_task:
+                tg_task.cancel()
+                try:
+                    await tg_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+    def run_forever(self, max_cycles: Optional[int] = None, use_async: bool = False) -> None:
         """
         Runs continuous polling loop with interval_seconds sleep between cycles.
+        Defaults to high-speed async execution (v2 Async Turbo Engine).
         Gracefully handles exceptions and KeyboardInterrupt.
         """
+        mode_label = "v2 AsyncIO Turbo" if use_async else "v1 Sıralı"
         self.ui.log_banner(
-            f"Fiyat Alarm Botu döngüsü başlatıldı. Tarama aralığı: {self.interval_seconds} saniye."
+            f"Fiyat Alarm Botu döngüsü başlatıldı. Tarama aralığı: {self.interval_seconds} saniye. Motor: {mode_label}"
         )
 
         if self.notifier.is_configured():
@@ -716,11 +1068,23 @@ class PriceTrackerEngine:
             except Exception as e:
                 logger.debug(f"Startup bildirimi gönderilemedi: {e}")
 
+        if use_async:
+            try:
+                asyncio.run(self._run_forever_async(max_cycles=max_cycles))
+            except KeyboardInterrupt:
+                self.ui.clear_progress()
+                logger.info("Kullanıcı tarafından durduruldu (Ctrl+C). Fiyat Alarm Botu kapatılıyor.")
+            return
+
         cycle_count = 0
 
         try:
             while max_cycles is None or cycle_count < max_cycles:
                 cycle_count += 1
+                try:
+                    self._load_config(self.config_path)
+                except Exception as e:
+                    logger.warning(f"Yapılandırma dosyası yeniden yüklenirken hata: {e}")
                 start_time = time.time()
                 self.ui.log_banner(
                     f"Tarama Döngüsü #{cycle_count} Başlatıldı "
@@ -743,7 +1107,8 @@ class PriceTrackerEngine:
                 if max_cycles is not None and cycle_count >= max_cycles:
                     break
 
-                self.ui.countdown(self.interval_seconds)
+                sleep_duration = self.get_next_interval()
+                self.ui.countdown(sleep_duration)
 
         except KeyboardInterrupt:
             self.ui.clear_progress()
@@ -824,13 +1189,35 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
         "--db",
         type=str,
         default=None,
-        help="SQLite veritabanı dosyası yolu (varsayılan: fiyat_alarm_botu/price_tracker.db).",
+        help="SQLite veritabanı dosyası yolu (varsayılan: price_tracker.db).",
+    )
+    parser.add_argument(
+        "--sync",
+        action="store_true",
+        help="v1 sıralı tarama modunu kullanır (varsayılan: v2 AsyncIO Turbo).",
     )
     return parser.parse_args(args)
 
 
+def disable_windows_quick_edit() -> None:
+    """Disables QuickEdit Mode in Windows CMD to prevent accidental mouse clicks from freezing execution."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        h_stdin = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_ulong()
+        if kernel32.GetConsoleMode(h_stdin, ctypes.byref(mode)):
+            new_mode = (mode.value & ~0x0040) | 0x0080
+            kernel32.SetConsoleMode(h_stdin, new_mode)
+    except Exception:
+        pass
+
+
 def main() -> None:
     """CLI entrypoint for running the Fiyat Alarm Botu."""
+    disable_windows_quick_edit()
     setup_colored_logging(level=logging.INFO)
 
     args = parse_args(sys.argv[1:])
@@ -843,11 +1230,14 @@ def main() -> None:
         )
 
     if args.single_run:
-        logger.info("Tek seferlik tarama modu (--single-run) devrede.")
-        stats = engine.run_cycle()
+        logger.info(f"Tek seferlik tarama modu (--single-run) devrede ({'Sıralı' if args.sync else 'AsyncIO Turbo'}).")
+        if args.sync:
+            stats = engine.run_cycle()
+        else:
+            stats = asyncio.run(engine.run_cycle_async())
         logger.info(f"Tek seferlik tarama başarıyla tamamlandı: {stats}")
     else:
-        engine.run_forever()
+        engine.run_forever(use_async=not args.sync)
 
 
 if __name__ == "__main__":

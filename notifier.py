@@ -124,7 +124,7 @@ class TelegramNotifier:
             payload["reply_markup"] = reply_markup
 
         try:
-            response = self.session.post(endpoint, json=payload, timeout=12)
+            response = self.session.post(endpoint, json=payload, timeout=25)
             if response.status_code == 200:
                 logger.info("Telegram notification sent successfully.")
                 return True
@@ -135,6 +135,42 @@ class TelegramNotifier:
             return False
         except requests.RequestException as e:
             logger.error(f"Failed to communicate with Telegram API: {e}")
+            return False
+
+    def send_photo(
+        self,
+        photo_bytes: bytes,
+        caption: str = "",
+        parse_mode: str = "HTML",
+    ) -> bool:
+        """
+        Sends an image (PNG/JPEG) with optional caption to the configured Telegram chat.
+        Catches connection errors gracefully without raising exceptions.
+        """
+        if not self.is_configured():
+            logger.warning("TelegramNotifier is not configured. Photo sending skipped.")
+            return False
+
+        endpoint = f"https://api.telegram.org/bot{self.bot_token}/sendPhoto"
+        data = {
+            "chat_id": self.chat_id,
+            "caption": caption,
+            "parse_mode": parse_mode,
+        }
+        files = {
+            "photo": ("chart.png", photo_bytes, "image/png"),
+        }
+
+        try:
+            response = self.session.post(endpoint, data=data, files=files, timeout=30)
+            if response.status_code == 200:
+                logger.info("Telegram photo sent successfully.")
+                return True
+
+            logger.error(f"Telegram sendPhoto returned status {response.status_code}: {response.text}")
+            return False
+        except requests.RequestException as e:
+            logger.error(f"Failed to communicate with Telegram API (sendPhoto): {e}")
             return False
 
     @staticmethod
@@ -156,7 +192,9 @@ class TelegramNotifier:
         product: Union[Dict[str, Any], Any],
         old_price: float,
         new_price: float,
-        is_lowest: bool = False
+        is_lowest: bool = False,
+        fake_analysis: Optional[Dict[str, Any]] = None,
+        chart_bytes: Optional[bytes] = None,
     ) -> bool:
         """
         Constructs and sends a rich tiered price drop notification.
@@ -188,6 +226,7 @@ class TelegramNotifier:
                 campaign_badge = f"🎁 <b>{html.escape(camp_str, quote=False)}</b>"
 
         # 1. Header & Urgency Banner
+        header_lines = []
         if tier == 3:
             header_lines = [
                 "🚨🚨🚨 <b>[FİYAT HATASI / GLITCH]</b> 🚨🚨🚨",
@@ -211,7 +250,7 @@ class TelegramNotifier:
                 ]
             else:
                 header_lines = [
-                    f"📉 <b>FİYAT DÜŞTÜ (%{discount_pct:.1f} İndirim)</b>"
+                    f"📉 <b>FİYAT DÜŞÜŞÜ (%{discount_pct:.1f} İndirim)</b>"
                 ]
 
         if is_lowest:
@@ -260,12 +299,26 @@ class TelegramNotifier:
             f"{price_section}"
         )
 
+        if fake_analysis and fake_analysis.get("is_fake"):
+            med = self.format_price(fake_analysis.get("median_price"))
+            message += f"\n\n⚠️ <b>[ŞÜPHELİ / SUNİ İNDİRİM]:</b> Fiyat son günlerde şişirilip indirilmiş olabilir. Normal piyasa medyanı: <b>{med}</b>"
+
         reply_markup = {
             "inline_keyboard": [
                 [{"text": button_text, "url": info["url"]}]
             ]
         }
-        return self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
+        sent = self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
+        if chart_bytes and self.is_configured():
+            try:
+                self.send_photo(
+                    photo_bytes=chart_bytes,
+                    caption=f"📈 <b>{title_escaped} Fiyat Değişim Grafiği</b>",
+                    parse_mode="HTML"
+                )
+            except Exception as e:
+                logger.debug(f"Otomatik grafik gönderilemedi: {e}")
+        return sent
 
     def send_new_product(self, product: Union[Dict[str, Any], Any]) -> bool:
         """Constructs and sends an alert when a new product is discovered in tracked categories."""
@@ -361,7 +414,7 @@ class TelegramNotifier:
         message = (
             "🟢 <b>FİYAT ALARM BOTU BAŞLATILDI!</b>\n\n"
             f"📊 <b>Takip Edilen:</b> {product_count} Ürün\n"
-            f"🏪 <b>Mağazalar:</b> Vatan, MediaMarkt, Amazon, Teknosa\n"
+            f"🏪 <b>Mağazalar:</b> Vatan, MediaMarkt, Amazon, Teknosa, İncehesap\n"
             f"⏱️ <b>Tarama Aralığı:</b> {unit_str}\n"
             "🛡️ <b>Durum:</b> Arka planda aktif olarak çalışıyor."
         )

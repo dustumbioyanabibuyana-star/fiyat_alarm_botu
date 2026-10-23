@@ -8,3 +8,5 @@ htmlcov/
 *.log
 bot.log
 durum.txt
+*.db-shm
+*.db-wal

@@ -746,5 +746,19 @@ class TestHybridPeerAndTargetAlerts:
             assert rule_passed["keyword"] == "5090"
             assert rule_passed["max_price"] == 250000.0
 
+    def test_get_next_interval_dynamic_jitter(self, temp_config_file, temp_db):
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        # Without jitter range (default 0)
+        assert engine.get_next_interval() == engine.interval_seconds
+
+        # With dynamic jitter range
+        engine.interval_seconds = 180
+        engine.interval_jitter_range = 30
+        results = [engine.get_next_interval() for _ in range(50)]
+        for val in results:
+            assert 150 <= val <= 210
+        # Ensure there is variation
+        assert len(set(results)) > 1
+
 
 
