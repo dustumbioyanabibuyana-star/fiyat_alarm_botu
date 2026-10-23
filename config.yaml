@@ -35,6 +35,10 @@ target_alerts:
     min_price: 15000
     max_price: 45000
     label: "RTX 5070 Avı"
+  - keyword: "5060"
+    min_price: 10000
+    max_price: 25000
+    label: "RTX 5060 / 5060 Ti Avı"
   - keyword: "7800x3d"
     min_price: 6000
     max_price: 13500
