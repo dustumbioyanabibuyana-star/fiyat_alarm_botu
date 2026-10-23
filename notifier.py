@@ -206,6 +206,10 @@ class TelegramNotifier:
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
 
+        if new_price <= 0:
+            logger.warning(f"send_price_drop iptal edildi: new_price <= 0 ({new_price} TL). Bildirim gönderilmeyecek.")
+            return False
+
         saving_tl = max(0.0, old_price - new_price)
         discount_pct = ((old_price - new_price) / old_price * 100.0) if old_price > 0 else 0.0
 
@@ -225,7 +229,7 @@ class TelegramNotifier:
             else:
                 campaign_badge = f"🎁 <b>{html.escape(camp_str, quote=False)}</b>"
 
-        # 1. Header & Urgency Banner
+        # 1. Header & Urgency Banner (Only for Tier 3 Glitches and Tier 2 Hot Deals; no redundant "FİYAT DÜŞÜŞÜ" or "TARİHİ EN DÜŞÜK FİYAT")
         header_lines = []
         if tier == 3:
             header_lines = [
@@ -243,23 +247,8 @@ class TelegramNotifier:
                 header_lines = [
                     f"🔥 <b>SICAK FIRSAT YAKALANDI! (%{discount_pct:.1f} İndirim)</b>"
                 ]
-        else:
-            if is_night_campaign:
-                header_lines = [
-                    f"🌙 <b>GECEYE ÖZEL İNDİRİM (%{discount_pct:.1f})</b>"
-                ]
-            else:
-                header_lines = [
-                    f"📉 <b>FİYAT DÜŞÜŞÜ (%{discount_pct:.1f} İndirim)</b>"
-                ]
-
-        if is_lowest:
-            if tier == 3:
-                header_lines.append("💥 <b>TARİHİ EN DÜŞÜK FİYAT REKORU!</b>")
-            elif tier == 2:
-                header_lines.append("⭐ <b>Tarihi Dip Fiyat Rekoru!</b>")
-            else:
-                header_lines.append("⭐ <b>Tarihi En Düşük Fiyat</b>")
+        # Tier 1 has no header banner per user request (clean layout directly starting with product line)
+        # "Tarihi En Düşük Fiyat" phrases removed per user request
 
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
         badge_str = f" • {campaign_badge}" if campaign_badge else ""
@@ -287,13 +276,13 @@ class TelegramNotifier:
             )
             button_text = "🛍️ Ürünü İncele / Satın Al"
 
-        header_str = "\n".join(header_lines)
+        header_prefix = ("\n".join(header_lines) + "\n\n") if header_lines else ""
         product_line = f'📦 <b>(%{discount_pct:.1f})</b> <a href="{url}"><b>{title_escaped}</b></a>'
         store_line = f"🏪 <b>{store}</b>{category_str}{badge_str}"
 
         # Clean, modern mobile card layout without wrapping divider artifacts
         message = (
-            f"{header_str}\n\n"
+            f"{header_prefix}"
             f"{product_line}\n"
             f"{store_line}\n\n"
             f"{price_section}"

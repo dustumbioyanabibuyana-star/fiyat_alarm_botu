@@ -575,7 +575,13 @@ class PriceTrackerEngine:
                 # Check for Peer Price Glitch (Emsal Fiyat Hatası)
                 # If a newly listed item is >= 35% cheaper than the cheapest peer in DB
                 peer = self.db.find_peer_benchmark(parsed.title, exclude_url=parsed.url)
-                if peer and peer["min_price"] > 0 and parsed.effective_price <= 0.65 * peer["min_price"]:
+                if (
+                    peer
+                    and peer["min_price"] > 0
+                    and parsed.effective_price > 0
+                    and parsed.is_in_stock
+                    and parsed.effective_price <= 0.65 * peer["min_price"]
+                ):
                     old_peer_price = peer["min_price"]
                     saving_tl = old_peer_price - parsed.effective_price
                     discount_pct = (saving_tl / old_peer_price * 100.0)
