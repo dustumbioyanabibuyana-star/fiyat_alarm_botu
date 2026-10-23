@@ -131,8 +131,10 @@ class ColoredConsoleFormatter(logging.Formatter):
             return f"{self.BLUE}{raw_msg}{self.RESET}"
         if "Tarama Döngüsü #" in raw_msg or "Tarama Dongusu #" in raw_msg:
             return f"{self.BOLD}{self.WHITE}{raw_msg}{self.RESET}"
-        if ("Döngü #" in raw_msg or "Dongu #" in raw_msg) and ("tamamlandı" in raw_msg or "tamamlandi" in raw_msg):
+        if ("Döngü #" in raw_msg or "Dongu #" in raw_msg or "DÖNGÜ #" in raw_msg) and ("tamamlandı" in raw_msg or "tamamlandi" in raw_msg or "TAMAMLANDI" in raw_msg):
             return f"{self.BOLD}{self.GREEN}{raw_msg}{self.RESET}"
+        if "Tarama Süresi" in raw_msg or "Tarama Suresi" in raw_msg:
+            return f"{self.BOLD}{self.CYAN}{raw_msg}{self.RESET}"
 
         msg = raw_msg
         # Store badge coloring
@@ -201,6 +203,7 @@ class ConsoleDashboard:
     def __init__(self, is_interactive: Optional[bool] = None) -> None:
         self.is_interactive = sys.stdout.isatty() if is_interactive is None else is_interactive
         self._last_line_len = 0
+        self.last_duration: float = 0.0
 
     def update_progress(self, store: str, target_name: str, current: int, total: int, product_count: int) -> None:
         if not self.is_interactive:
@@ -279,22 +282,23 @@ class ConsoleDashboard:
         drops: int,
         errors: int,
     ) -> None:
+        self.last_duration = elapsed
         self.clear_progress()
-        border = "-" * 72
-        drop_str = f"İndirimler: {drops}"
-        err_str = f"Hatalar: {errors}"
+        border = "=" * 72
         logger.info(border)
-        logger.info(
-            f"Döngü #{cycle_num} tamamlandı ({elapsed:.1f}s) | "
-            f"Ürünler: {products} | {drop_str} | {err_str}"
-        )
+        logger.info(f"✔ DÖNGÜ #{cycle_num} TAMAMLANDI")
+        logger.info(f"⏱️  Tarama Süresi : {elapsed:.1f} saniye")
+        logger.info(f"📦  Taranan Ürün  : {products} adet")
+        logger.info(f"💥  Fiyat Düşüşü  : {drops} adet")
+        logger.info(f"⚠️  Hata Sayısı   : {errors} adet")
         logger.info(border)
 
     def countdown_tick(self, remaining: int) -> None:
         """Renders an in-place single tick of the countdown timer."""
         if not self.is_interactive:
             return
-        line = f"{self.GRAY}[Bekleniyor] Sonraki taramaya {remaining} saniye... (Durdurmak için Ctrl+C){self.RESET}"
+        last_dur_str = f"[Son Tarama: {self.last_duration:.1f} sn] " if self.last_duration > 0 else ""
+        line = f"{self.GRAY}{last_dur_str}[Bekleniyor] Sonraki taramaya {remaining} saniye... (Durdurmak için Ctrl+C){self.RESET}"
         padding = " " * max(0, self._last_line_len - len(line))
         sys.stdout.write(f"\r{line}{padding}")
         sys.stdout.flush()
@@ -335,6 +339,7 @@ class PriceTrackerEngine:
         self.config_path = _resolve_file_path(config_path, "config.yaml")
         self._load_config(self.config_path)
         self.ui = ui if ui is not None else ConsoleDashboard()
+        self.last_cycle_duration: float = 0.0
 
         # Database initialization
         if db is not None:
@@ -717,13 +722,15 @@ class PriceTrackerEngine:
         - Upserts products and emits Telegram notifications.
         - Returns execution statistics dictionary.
         """
-        stats: Dict[str, int] = {
+        cycle_start = time.time()
+        stats: Dict[str, Any] = {
             "scanned_categories": 0,
             "scanned_products": 0,
             "price_drops": 0,
             "new_products": 0,
             "restocks": 0,
             "errors": 0,
+            "duration_seconds": 0.0,
         }
 
         was_baseline = self.is_baseline_run
@@ -822,11 +829,17 @@ class PriceTrackerEngine:
             )
             self.is_baseline_run = False
 
+        elapsed = time.time() - cycle_start
+        stats["duration_seconds"] = round(elapsed, 2)
+        self.last_cycle_duration = elapsed
+        self.ui.last_duration = elapsed
+
         # Write status file for non-CMD / background inspection
         try:
             with open("durum.txt", "w", encoding="utf-8") as f:
                 f.write(
                     f"Son Tarama: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"Tarama Süresi: {elapsed:.1f} saniye\n"
                     f"Durum: AKTİF (Çalışıyor)\n"
                     f"Kayıtlı Ürün: {self._get_product_count()}\n"
                     f"Son İndirim Sayısı: {stats['price_drops']}\n"
@@ -846,13 +859,15 @@ class PriceTrackerEngine:
         - Isolates errors so a single retail failure does not abort other store scans.
         - Returns execution statistics dictionary.
         """
-        stats: Dict[str, int] = {
+        cycle_start = time.time()
+        stats: Dict[str, Any] = {
             "scanned_categories": 0,
             "scanned_products": 0,
             "price_drops": 0,
             "new_products": 0,
             "restocks": 0,
             "errors": 0,
+            "duration_seconds": 0.0,
         }
 
         was_baseline = self.is_baseline_run
@@ -988,10 +1003,16 @@ class PriceTrackerEngine:
             )
             self.is_baseline_run = False
 
+        elapsed = time.time() - cycle_start
+        stats["duration_seconds"] = round(elapsed, 2)
+        self.last_cycle_duration = elapsed
+        self.ui.last_duration = elapsed
+
         try:
             with open("durum.txt", "w", encoding="utf-8") as f:
                 f.write(
                     f"Son Tarama: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"Tarama Süresi: {elapsed:.1f} saniye\n"
                     f"Durum: AKTİF (Çalışıyor - v2 Async Turbo)\n"
                     f"Kayıtlı Ürün: {self._get_product_count()}\n"
                     f"Son İndirim Sayısı: {stats['price_drops']}\n"
@@ -1237,11 +1258,20 @@ def main() -> None:
 
     if args.single_run:
         logger.info(f"Tek seferlik tarama modu (--single-run) devrede ({'Sıralı' if args.sync else 'AsyncIO Turbo'}).")
+        t0 = time.time()
         if args.sync:
             stats = engine.run_cycle()
         else:
             stats = asyncio.run(engine.run_cycle_async())
-        logger.info(f"Tek seferlik tarama başarıyla tamamlandı: {stats}")
+        elapsed = stats.get("duration_seconds", time.time() - t0)
+        engine.ui.log_cycle_summary(
+            cycle_num=1,
+            elapsed=elapsed,
+            products=stats['scanned_products'],
+            drops=stats['price_drops'],
+            errors=stats['errors'],
+        )
+        logger.info(f"Tek seferlik tarama başarıyla tamamlandı (Süre: {elapsed:.1f} sn): {stats}")
     else:
         engine.run_forever(use_async=not args.sync)
 

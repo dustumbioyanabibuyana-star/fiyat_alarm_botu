@@ -149,9 +149,12 @@ class TelegramBotService:
 
         cycle_info = "Aktif (AsyncIO Turbo)"
         interval_info = "3 dakika"
+        duration_info = "Henüz tamamlanmadı"
         if self.engine:
             if hasattr(self.engine, "interval_seconds"):
                 interval_info = f"{self.engine.interval_seconds // 60} dakika"
+            if getattr(self.engine, "last_cycle_duration", 0) > 0:
+                duration_info = f"{self.engine.last_cycle_duration:.1f} saniye"
 
         return (
             "🟢 <b>FİYAT ALARM BOTU - SİSTEM DURUMU</b>\n\n"
@@ -161,7 +164,8 @@ class TelegramBotService:
             f"🎯 <b>Sniper Alarmları:</b> {len(self._target_alerts)}\n\n"
             f"🏪 <b>Mağaza Dağılımı:</b>\n{html.escape(store_summary)}\n\n"
             f"⚡ <b>Çalışma Modu:</b> {cycle_info}\n"
-            f"⏱️ <b>Tarama Aralığı:</b> {interval_info}"
+            f"⏱️ <b>Son Tarama Süresi:</b> {duration_info}\n"
+            f"⏳ <b>Tarama Aralığı:</b> {interval_info}"
         )
 
     def _cmd_liste(self, args: List[str]) -> str:
