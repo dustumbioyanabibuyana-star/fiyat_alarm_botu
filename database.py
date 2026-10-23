@@ -55,8 +55,34 @@ class Database:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _recover_malformed_db(self) -> None:
+        """Backs up malformed database file and resets tables."""
+        if self.db_path == ":memory:" or not os.path.exists(self.db_path):
+            return
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        corrupted_backup = f"{self.db_path}.corrupted_{timestamp}"
+        try:
+            for ext in ["-wal", "-shm", "-journal"]:
+                wal_f = self.db_path + ext
+                if os.path.exists(wal_f):
+                    os.remove(wal_f)
+            os.rename(self.db_path, corrupted_backup)
+        except Exception:
+            pass
+
     def init_db(self) -> None:
-        """Initializes database tables and indexes if they do not exist."""
+        """Initializes database tables and indexes if they do not exist with automatic recovery."""
+        try:
+            self._do_init_db()
+        except sqlite3.DatabaseError as e:
+            if "malformed" in str(e).lower() and self.db_path != ":memory:":
+                self._recover_malformed_db()
+                self._do_init_db()
+            else:
+                raise
+
+    def _do_init_db(self) -> None:
+        """Internal worker to execute DDL migrations."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
             if self.db_path != ":memory:":
