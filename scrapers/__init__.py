@@ -4,6 +4,7 @@ from .teknosa import TeknosaScraper
 from .mediamarkt import MediaMarktScraper
 from .amazon import AmazonScraper
 from .incehesap import IncehesapScraper
+from .itopya import ItopyaScraper
 
 __all__ = [
     "BaseScraper",
@@ -13,4 +14,5 @@ __all__ = [
     "MediaMarktScraper",
     "AmazonScraper",
     "IncehesapScraper",
+    "ItopyaScraper",
 ]

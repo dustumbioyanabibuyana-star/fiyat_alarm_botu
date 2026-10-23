@@ -283,6 +283,11 @@ categories:
   - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-9/"
     category: "Oyuncu Monitörü"
 
+  # İtopya
+  - url: "https://www.itopya.com/oem-paketler"
+    category: "OEM Paketler"
+    notify_restock: true
+
 # Doğrudan Ürün Linkleri (İşlemciler, Özel Monitörler, Özel Sistemler, Özel RAM'ler)
 products:
   - url: "https://www.vatanbilgisayar.com/amd-ryzen-7-7800x-3d-soket-am5-4-2ghz-96mb-120w-5nm-kutusuz-islemci.html"

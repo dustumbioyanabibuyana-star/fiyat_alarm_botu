@@ -37,6 +37,7 @@ if __package__:
     from .scrapers.mediamarkt import MediaMarktScraper
     from .scrapers.amazon import AmazonScraper
     from .scrapers.incehesap import IncehesapScraper
+    from .scrapers.itopya import ItopyaScraper
 else:
     from database import Database
     from notifier import TelegramNotifier
@@ -47,6 +48,7 @@ else:
     from scrapers.mediamarkt import MediaMarktScraper
     from scrapers.amazon import AmazonScraper
     from scrapers.incehesap import IncehesapScraper
+    from scrapers.itopya import ItopyaScraper
 
 logger = logging.getLogger("fiyat_alarm_botu.main")
 
@@ -112,6 +114,7 @@ class ColoredConsoleFormatter(logging.Formatter):
         "[MediaMarkt]": RED,
         "[Teknosa]": MAGENTA,
         "[İncehesap]": BLUE,
+        "[İtopya]": GREEN,
     }
 
     def __init__(self, use_color: bool = True) -> None:
@@ -198,6 +201,8 @@ class ConsoleDashboard:
         "Amazon": YELLOW,
         "MediaMarkt": RED,
         "Teknosa": MAGENTA,
+        "İncehesap": BLUE,
+        "İtopya": GREEN,
     }
 
     def __init__(self, is_interactive: Optional[bool] = None) -> None:
@@ -358,6 +363,7 @@ class PriceTrackerEngine:
         self.mediamarkt_scraper = MediaMarktScraper()
         self.amazon_scraper = AmazonScraper()
         self.incehesap_scraper = IncehesapScraper()
+        self.itopya_scraper = ItopyaScraper()
 
         # Notifier initialization
         if notifier is not None:
@@ -430,6 +436,8 @@ class PriceTrackerEngine:
             return self.amazon_scraper
         if "incehesap.com" in url_lower:
             return self.incehesap_scraper
+        if "itopya.com" in url_lower:
+            return self.itopya_scraper
         return self.vatan_scraper
 
     def _load_config(self, config_path: str) -> None:
@@ -712,6 +720,8 @@ class PriceTrackerEngine:
             return "Teknosa"
         if "incehesap" in u:
             return "İncehesap"
+        if "itopya" in u:
+            return "İtopya"
         return "Vatan"
 
     def run_cycle(self) -> Dict[str, int]:
@@ -764,12 +774,13 @@ class PriceTrackerEngine:
                 html = active_scraper.fetch_html(url)
                 products = active_scraper.parse_category_page(html)
                 stats["scanned_categories"] += 1
+                cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
                 for prod in products:
                     self._process_product(
                         prod,
                         category=category_name,
                         stats=stats,
-                        notify_restock=self.notify_on_restock_categories,
+                        notify_restock=cat_notify_restock,
                     )
             except Exception as e:
                 if any(k in str(e).lower() for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
@@ -907,6 +918,7 @@ class PriceTrackerEngine:
 
                     products = await asyncio.to_thread(_fetch)
 
+                    cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
                     async with db_lock:
                         stats["scanned_categories"] += 1
                         for prod in products:
@@ -914,7 +926,7 @@ class PriceTrackerEngine:
                                 prod,
                                 category=category_name,
                                 stats=stats,
-                                notify_restock=self.notify_on_restock_categories,
+                                notify_restock=cat_notify_restock,
                             )
             except Exception as e:
                 async with db_lock:
