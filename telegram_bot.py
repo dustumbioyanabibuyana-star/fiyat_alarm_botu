@@ -73,6 +73,9 @@ class TelegramBotService:
             return False
         return str(chat_id).strip() == str(self.notifier.chat_id).strip()
 
+    def handle_command(self, text: str, chat_id: Union[int, str]) -> str:
+        return self.handle_message(chat_id=chat_id, text=text)
+
     def handle_message(self, chat_id: Union[int, str], text: str) -> str:
         """
         Parses incoming message text, verifies authorization, routes to command handlers,
@@ -110,6 +113,10 @@ class TelegramBotService:
             return self._cmd_grafik(chat_id, args)
         elif cmd == "/analiz":
             return self._cmd_analiz(args)
+        elif cmd in ("/firsatlar", "/fırsatlar"):
+            return self._cmd_firsatlar(args)
+        elif cmd in ("/ozet", "/özet"):
+            return self._cmd_ozet()
         else:
             return f"❓ Bilinmeyen komut: <code>{html.escape(cmd)}</code>\nKullanılabilir komutlar için: /yardim"
 
@@ -380,6 +387,104 @@ class TelegramBotService:
 
         return "\n".join(lines)
 
+
+    def answer_callback_query(
+        self,
+        callback_query_id: str,
+        text: Optional[str] = None,
+        show_alert: bool = False,
+    ) -> bool:
+        """Sends acknowledgement to Telegram for an inline button click."""
+        if not self.notifier.is_configured():
+            return False
+        url = f"https://api.telegram.org/bot{self.notifier.bot_token}/answerCallbackQuery"
+        payload = {"callback_query_id": callback_query_id, "show_alert": show_alert}
+        if text:
+            payload["text"] = text
+        session = getattr(self.notifier, "session", None) or self.polling_session
+        try:
+            resp = session.post(url, json=payload, timeout=8)
+            return resp.status_code == 200
+        except Exception as e:
+            logger.debug(f"answerCallbackQuery error: {e}")
+            return False
+
+    def process_callback_query(self, callback_query: Dict[str, Any]) -> None:
+        """Handles incoming button clicks (chart generation, muting product)."""
+        cb_id = str(callback_query.get("id") or "")
+        from_user = callback_query.get("from") or {}
+        chat_id = from_user.get("id")
+        if not chat_id:
+            chat_id = callback_query.get("message", {}).get("chat", {}).get("id")
+
+        if not self.is_authorized(chat_id):
+            self.answer_callback_query(cb_id, text="Yetkisiz erişim!", show_alert=True)
+            return
+
+        data = str(callback_query.get("data") or "")
+
+        if data.startswith("mute:"):
+            try:
+                prod_id = int(data.split(":")[1])
+                prod = self.db.get_product_by_id(prod_id)
+                self.db.mute_product(prod_id)
+                self.answer_callback_query(cb_id, text="Ürün sessize alındı 🔕")
+                title = prod.get("title", f"Ürün #{prod_id}") if prod else f"Ürün #{prod_id}"
+                self.notifier.send_message(
+                    f"🔕 <b>{html.escape(title)}</b> sessize alındı.\nBu ürün için artık fiyat düşüş bildirimi gönderilmeyecek."
+                )
+            except Exception as e:
+                logger.error(f"Error muting product: {e}")
+                self.answer_callback_query(cb_id, text="Hata oluştu.")
+
+        elif data.startswith("chart:"):
+            try:
+                prod_id = int(data.split(":")[1])
+                prod = self.db.get_product_by_id(prod_id)
+                self.answer_callback_query(cb_id, text="Fiyat grafiği hazırlanıyor 📊")
+                title = prod.get("title", f"Ürün #{prod_id}") if prod else f"Ürün #{prod_id}"
+                if prod:
+                    history = self.db.get_product_history(prod_id)
+                    chart_bytes = generate_price_chart(prod, history)
+                else:
+                    chart_bytes = None
+                if chart_bytes:
+                    caption = f"📊 <b>{html.escape(title)}</b>\nFiyat Değişim Geçmişi"
+                    self.notifier.send_photo(chart_bytes, caption=caption)
+                else:
+                    self.notifier.send_message(f"ℹ️ <b>{html.escape(title)}</b> için henüz yeterli grafik verisi yok.")
+            except Exception as e:
+                logger.error(f"Error generating chart from callback: {e}")
+                self.answer_callback_query(cb_id, text="Grafik üretilemedi.")
+
+    def _cmd_firsatlar(self, args: List[str]) -> str:
+        """Lists top deals recorded in the database."""
+        limit = 10
+        if args and args[0].isdigit():
+            limit = min(20, max(1, int(args[0])))
+        deals = self.db.get_top_discounts(limit=limit, hours=24)
+        if not deals:
+            return "📭 <b>Fırsat Bulunamadı:</b> Şu anda veritabanında aktif indirimli ürün bulunmuyor."
+
+        lines = [f"🔥 <b>GÜNÜN EN BÜYÜK FIRSATLARI (TOP {len(deals)})</b> 🔥\n"]
+        for idx, d in enumerate(deals, 1):
+            title = d.get("title", "İsimsiz Ürün")
+            if len(title) > 40:
+                title = title[:37] + "..."
+            store = d.get("store", "Mağaza")
+            cur_p = self.notifier.format_price(d.get("current_price"))
+            saving = self.notifier.format_price(d.get("saving"))
+            pct = d.get("discount_pct", 0.0)
+            url = d.get("url", "")
+            lines.append(
+                f"{idx}. <b><a href=\"{url}\">{html.escape(title)}</a></b>\n"
+                f"   🏪 {html.escape(store)} | 💰 <b>{cur_p}</b> (İndirim: -{saving} | %{pct:.1f})\n"
+            )
+        return "\n".join(lines)
+
+    def _cmd_ozet(self) -> str:
+        return self._cmd_durum()
+
     def poll_updates_once(self, offset: int = 0) -> int:
         """
         Polls Telegram Bot API for new messages (one iteration) using dedicated polling session,
@@ -409,6 +514,11 @@ class TelegramBotService:
             for update in updates:
                 update_id = update.get("update_id", 0)
                 next_offset = max(next_offset, update_id + 1)
+
+                callback_query = update.get("callback_query")
+                if callback_query:
+                    self.process_callback_query(callback_query)
+                    continue
 
                 message = update.get("message") or update.get("edited_message")
                 if not message:

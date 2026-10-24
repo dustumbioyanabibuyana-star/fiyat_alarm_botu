@@ -155,27 +155,41 @@ class TelegramNotifier:
 
     def send_photo(
         self,
-        photo_bytes: bytes,
+        photo_bytes: Optional[bytes] = None,
+        photo: Any = None,
         caption: str = "",
         parse_mode: str = "HTML",
+        reply_markup: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """
-        Sends an image (PNG/JPEG) with optional caption to the configured Telegram chat.
-        Catches connection errors gracefully without raising exceptions.
+        Sends an image (PNG/JPEG) with optional caption and inline keyboard to Telegram.
+        Supports photo_bytes or photo (bytes, file-like, or URL string).
         """
         if not self.is_configured():
             logger.warning("TelegramNotifier is not configured. Photo sending skipped.")
             return False
 
         endpoint = f"https://api.telegram.org/bot{self.bot_token}/sendPhoto"
-        data = {
+        data: Dict[str, Any] = {
             "chat_id": self.chat_id,
             "caption": caption,
             "parse_mode": parse_mode,
         }
-        files = {
-            "photo": ("chart.png", photo_bytes, "image/png"),
-        }
+        if reply_markup:
+            import json
+            data["reply_markup"] = json.dumps(reply_markup)
+
+        img_bytes = photo_bytes
+        if img_bytes is None and isinstance(photo, (bytes, bytearray)):
+            img_bytes = bytes(photo)
+
+        files = None
+        if img_bytes:
+            files = {"photo": ("chart.png", img_bytes, "image/png")}
+        elif isinstance(photo, str) and (photo.startswith("http://") or photo.startswith("https://")):
+            data["photo"] = photo
+        elif hasattr(photo, "read"):
+            files = {"photo": ("chart.png", photo, "image/png")}
 
         max_retries = 3
         for attempt in range(1, max_retries + 1):
@@ -184,7 +198,6 @@ class TelegramNotifier:
                 if response.status_code == 200:
                     logger.info("Telegram photo sent successfully.")
                     return True
-
                 logger.error(f"Telegram sendPhoto returned status {response.status_code}: {response.text}")
                 return False
             except (requests.RequestException, ConnectionResetError, OSError) as e:
@@ -324,11 +337,17 @@ class TelegramNotifier:
             med = self.format_price(fake_analysis.get("median_price"))
             message += f"\n\n⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı | Piyasa medyanı: <b>{med}</b>"
 
-        reply_markup = {
-            "inline_keyboard": [
-                [{"text": button_text, "url": info["url"]}]
-            ]
-        }
+        product_id = info.get("id") or (product.get("id") if isinstance(product, dict) else getattr(product, "id", None))
+        if product_id:
+            reply_markup = self.create_deal_keyboard(product_url=info["url"], product_id=product_id)
+            if reply_markup.get("inline_keyboard") and reply_markup["inline_keyboard"][0]:
+                reply_markup["inline_keyboard"][0][0]["text"] = button_text
+        else:
+            reply_markup = {
+                "inline_keyboard": [
+                    [{"text": button_text, "url": info["url"]}]
+                ]
+            }
         sent = self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
         if chart_bytes and self.is_configured():
             try:
@@ -418,6 +437,25 @@ class TelegramNotifier:
             ]
         }
         return self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
+
+
+    def create_deal_keyboard(
+        self,
+        product_url: str,
+        product_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Constructs an interactive Telegram inline keyboard for deal notifications."""
+        row1 = [{"text": "🛒 Mağazaya Git", "url": product_url}]
+        if product_id is not None:
+            row1.append({"text": "📊 Fiyat Grafiği", "callback_data": f"chart:{product_id}"})
+
+        keyboard = [row1]
+        if product_id is not None:
+            keyboard.append([
+                {"text": "🔕 Bu Ürünü Sustur", "callback_data": f"mute:{product_id}"}
+            ])
+
+        return {"inline_keyboard": keyboard}
 
     def send_test_message(self) -> bool:
         """Sends a verification message to confirm Telegram bot configuration."""

@@ -814,6 +814,9 @@ class PriceTrackerEngine:
 
             # 2. Price drop alert (price decreased to a valid positive price)
             if is_price_drop and old_price is not None and old_price > 0:
+                if updated_row.get("is_muted"):
+                    logger.debug(f"[Sessize Alındı / Muted] {parsed.title}: Bildirim atlandı.")
+                    return
                 new_price = float(updated_row["current_price"])
                 if new_price > 0:
                     saving_tl = old_price - new_price

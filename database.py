@@ -102,7 +102,8 @@ class Database:
                     lowest_price REAL NOT NULL,
                     is_in_stock INTEGER NOT NULL DEFAULT 1,
                     first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    last_checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    last_checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_muted INTEGER NOT NULL DEFAULT 0
                 );
             """)
 
@@ -126,6 +127,12 @@ class Database:
                     added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
             """)
+
+            # Non-destructive migration for is_muted column
+            cursor.execute("PRAGMA table_info(products);")
+            cols = [row[1] for row in cursor.fetchall()]
+            if "is_muted" not in cols:
+                cursor.execute("ALTER TABLE products ADD COLUMN is_muted INTEGER NOT NULL DEFAULT 0;")
 
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_url ON products(url);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_product_id ON price_history(product_id);")
@@ -184,10 +191,10 @@ class Database:
         title: str,
         store: str,
         normal_price: float,
-        campaign_price: Optional[float],
-        campaign_name: Optional[str],
-        is_in_stock: bool,
-        category: str = ""
+        campaign_price: Optional[float] = None,
+        campaign_name: Optional[str] = None,
+        is_in_stock: bool = True,
+        category: str = "",
     ) -> Tuple[Dict[str, Any], bool, bool]:
         """
         Inserts or updates product data.
@@ -417,3 +424,47 @@ class Database:
                 cursor.execute("DELETE FROM custom_targets WHERE url = ?", (str(url_or_id),))
             conn.commit()
             return cursor.rowcount > 0
+
+    def get_product_by_id(self, product_id: int) -> Optional[Dict[str, Any]]:
+        """Returns product record by its primary key ID."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def mute_product(self, product_id: int) -> None:
+        """Mutes a product so it stops sending price drop notifications."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE products SET is_muted = 1 WHERE id = ?", (product_id,))
+            conn.commit()
+
+    def unmute_product(self, product_id: int) -> None:
+        """Unmutes a product to resume price drop notifications."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE products SET is_muted = 0 WHERE id = ?", (product_id,))
+            conn.commit()
+
+    def get_top_discounts(self, limit: int = 10, hours: int = 24) -> List[Dict[str, Any]]:
+        """
+        Returns top discounted products ordered by absolute TL savings,
+        filtering for in-stock, unmuted products where current_price < normal_price.
+        """
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, url, store, title, category, current_price, normal_price,
+                       campaign_price, campaign_name,
+                       (normal_price - current_price) as saving,
+                       ROUND(((normal_price - current_price) / normal_price) * 100.0, 1) as discount_pct
+                FROM products
+                WHERE is_muted = 0
+                  AND is_in_stock = 1
+                  AND current_price > 0
+                  AND normal_price > current_price
+                ORDER BY saving DESC
+                LIMIT ?
+            """, (limit,))
+            return [dict(row) for row in cursor.fetchall()]
