@@ -674,6 +674,7 @@ class PriceTrackerEngine:
         category: str,
         stats: Dict[str, int],
         notify_restock: bool = False,
+        is_detail_page: bool = False,
     ) -> None:
         """
         Evaluates a single parsed product against database history,
@@ -695,10 +696,9 @@ class PriceTrackerEngine:
             logger.debug(f"[Aksesuar Filtrelendi] '{parsed.title}' {prod_category} kategorisine uymadığı için atlandı.")
             return
 
+        # Strict single-flight cycle deduplication
         if parsed.url in self._cycle_seen_prices:
-            prev_eff = self._cycle_seen_prices[parsed.url]
-            if parsed.effective_price >= prev_eff:
-                return
+            return
 
         self._cycle_seen_prices[parsed.url] = parsed.effective_price
 
@@ -824,6 +824,42 @@ class PriceTrackerEngine:
                     )
 
                     if is_qualified:
+                        # Live Product Detail Verification (Anti-Phantom / Anti-Stale Gate)
+                        # Before firing an alert, verify against the live product page to ensure
+                        # the category card wasn't serving a stale cache or price inversion.
+                        if not self.is_baseline_run and not is_detail_page:
+                            try:
+                                active_scraper = self.get_scraper_for_url(parsed.url)
+                                if hasattr(active_scraper, "parse_product_page"):
+                                    detail_html = active_scraper.fetch_html(parsed.url)
+                                    if detail_html:
+                                        verified_prod = active_scraper.parse_product_page(detail_html, url=parsed.url)
+                                        if verified_prod and verified_prod.effective_price > 0:
+                                            if verified_prod.effective_price > new_price:
+                                                logger.warning(
+                                                    f"[SAHTE/GECİKMİŞ İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
+                                                    f"Kategori kartı {new_price:,.2f} TL dedi ancak canlı ürün sayfası "
+                                                    f"{verified_prod.effective_price:,.2f} TL. Bildirim iptal edildi."
+                                                )
+                                                # Update DB to the true live price to correct the stale category data
+                                                self.db.upsert_product(
+                                                    url=parsed.url,
+                                                    title=verified_prod.title or parsed.title,
+                                                    store=store_name,
+                                                    normal_price=verified_prod.normal_price,
+                                                    campaign_price=verified_prod.campaign_price,
+                                                    campaign_name=verified_prod.campaign_name,
+                                                    is_in_stock=verified_prod.is_in_stock,
+                                                    category=prod_category,
+                                                )
+                                                return
+                                            elif verified_prod.effective_price < new_price:
+                                                new_price = verified_prod.effective_price
+                                                saving_tl = old_price - new_price
+                                                discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
+                            except Exception as e:
+                                logger.debug(f"Canlı ürün doğrulama hatası ({parsed.url}): {e}")
+
                         is_lowest = (old_lowest is None or old_lowest <= 0) or (new_price <= old_lowest)
                         self.ui.log_price_drop(
                             title=parsed.title,
@@ -1016,6 +1052,7 @@ class PriceTrackerEngine:
                         category=category_name,
                         stats=stats,
                         notify_restock=notify_restock,
+                        is_detail_page=True,
                     )
             except Exception as e:
                 if "bakım" in str(e).lower() or "403" in str(e).lower() or "503" in str(e).lower():
@@ -1175,6 +1212,7 @@ class PriceTrackerEngine:
                                 category=category_name,
                                 stats=stats,
                                 notify_restock=notify_restock,
+                                is_detail_page=True,
                             )
             except Exception as e:
                 async with db_lock:

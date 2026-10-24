@@ -65,7 +65,7 @@ class IncehesapScraper(BaseScraper):
             resp.raise_for_status()
             return resp.text
 
-        profiles = ["chrome124", "safari17_0", "edge124", "chrome120"]
+        profiles = ["chrome124", "chrome120", "safari17_0"]
         last_err = None
         for attempt in range(1, 4):
             try:

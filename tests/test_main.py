@@ -303,6 +303,97 @@ class TestSubsequentCycleNotifications:
             saved = engine.db.get_product_by_url(url)
             assert saved["current_price"] == 15950.0
 
+    def test_price_drop_aborted_when_live_product_page_shows_higher_price(self, temp_config_file, temp_db):
+        """
+        Anti-Phantom Drop Gate:
+        Category card claims price dropped (110.819 -> 101.499 TL),
+        but live product detail page is still at 110.819 TL (or higher).
+        The bot must detect the stale/fake drop, abort notification, and keep DB updated to live price.
+        """
+        url = "https://www.incehesap.com/apex-quantum-oem-paket-fiyati-76200/"
+        temp_db.upsert_product(
+            url=url,
+            title="Apex Quantum",
+            store="İncehesap",
+            normal_price=110819.0,
+            campaign_price=None,
+            campaign_name=None,
+            is_in_stock=True,
+            category="Hazır Sistem",
+        )
+
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        engine.categories = []
+
+        # Category card says 101.499 TL (looks like 9.320 TL drop)
+        stale_card = ParsedProduct(
+            url=url,
+            title="Apex Quantum",
+            normal_price=101499.0,
+            is_in_stock=True,
+        )
+
+        # But live product page says 110.819 TL!
+        live_page = ParsedProduct(
+            url=url,
+            title="Apex Quantum",
+            normal_price=110819.0,
+            is_in_stock=True,
+        )
+
+        stats = {"scanned_categories": 0, "scanned_products": 0, "price_drops": 0, "new_products": 0, "restocks": 0, "errors": 0}
+
+        with patch.object(engine.incehesap_scraper, "fetch_html", return_value="<html>mock</html>"), \
+             patch.object(engine.incehesap_scraper, "parse_product_page", return_value=live_page), \
+             patch.object(engine.notifier, "send_price_drop") as mock_send_drop:
+
+            engine._process_product(stale_card, category="Hazır Sistem", stats=stats)
+
+            # Notification must NOT be sent
+            mock_send_drop.assert_not_called()
+            assert stats["price_drops"] == 0
+            # Database must reflect live product page price
+            saved = engine.db.get_product_by_url(url)
+            assert saved["current_price"] == 110819.0
+
+    def test_cycle_deduplication_prevents_duplicate_processing_in_same_cycle(self, temp_config_file, temp_db):
+        """
+        Cycle Deduplication Invariant:
+        If a product is already processed in the current scan cycle, a second sighting
+        of the same URL in the same cycle (e.g. from duplicate category page or carousel)
+        must be completely ignored to prevent within-cycle price flip-flop.
+        """
+        url = "https://www.incehesap.com/apex-quantum-oem-paket-fiyati-76200/"
+        temp_db.upsert_product(
+            url=url,
+            title="Apex Quantum",
+            store="İncehesap",
+            normal_price=110819.0,
+            campaign_price=None,
+            campaign_name=None,
+            is_in_stock=True,
+            category="Hazır Sistem",
+        )
+
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        stats = {"scanned_categories": 0, "scanned_products": 0, "price_drops": 0, "new_products": 0, "restocks": 0, "errors": 0}
+
+        first_prod = ParsedProduct(url=url, title="Apex Quantum", normal_price=110819.0, is_in_stock=True)
+        second_prod = ParsedProduct(url=url, title="Apex Quantum", normal_price=101499.0, is_in_stock=True)
+
+        with patch.object(engine.notifier, "send_price_drop") as mock_send_drop:
+            # First sighting in cycle
+            engine._process_product(first_prod, category="Hazır Sistem", stats=stats)
+            # Second sighting in same cycle
+            engine._process_product(second_prod, category="Hazır Sistem", stats=stats)
+
+            # Must not trigger price drop on second sighting in same cycle
+            mock_send_drop.assert_not_called()
+            saved = engine.db.get_product_by_url(url)
+            assert saved["current_price"] == 110819.0
+
     def test_high_ticket_low_percentage_drop_is_filtered_as_noise(self, temp_config_file, temp_db):
         """Tests that low-percentage drops on expensive high-ticket items (>= 30k TL) are filtered as noise."""
         url = "https://www.vatanbilgisayar.com/laptop-pro.html"
