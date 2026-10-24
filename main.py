@@ -1037,7 +1037,8 @@ class PriceTrackerEngine:
                 return
 
             domain = _get_domain(url)
-            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(max_concurrency_per_domain))
+            limit = 1 if "amazon" in domain else max_concurrency_per_domain
+            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(limit))
             store_label = self.get_store_label(url)
 
             try:
@@ -1087,7 +1088,8 @@ class PriceTrackerEngine:
                 return
 
             domain = _get_domain(url)
-            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(max_concurrency_per_domain))
+            limit = 1 if "amazon" in domain else max_concurrency_per_domain
+            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(limit))
             store_label = self.get_store_label(url)
 
             try:

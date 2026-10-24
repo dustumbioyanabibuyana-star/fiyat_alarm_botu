@@ -1,12 +1,5 @@
-import threading
-"""
-Amazon Turkey Scraper Module.
-Parses product detail pages and search/category listings from amazon.com.tr.
-Uses curl_cffi with Chrome TLS impersonation to bypass Amazon anti-bot detection.
-Supports price extraction, discount/basis price detection, and stock status checking.
-"""
-
 import re
+import threading
 import time
 from typing import List, Optional
 from urllib.parse import urlparse, urlunparse
@@ -23,25 +16,82 @@ except (ImportError, ValueError):
 
 
 class AmazonScraper(BaseScraper):
-    """Scraper implementation for Amazon Turkey (amazon.com.tr) using curl_cffi."""
+    """
+    High-resilience scraper for Amazon Turkey (amazon.com.tr).
+    Bypasses Amazon CloudFront WAF and anti-bot protection using:
+      1. Modern TLS fingerprint rotation (chrome120, chrome119, safari15_5).
+      2. Full Sec-Ch-Ua and Sec-Fetch-* client hints.
+      3. Per-request fresh session management to prevent stripped buybox responses.
+      4. Multi-level price parsing supporting offscreen tags, corePrice divs, and price-whole spans.
+    """
 
     BASE_URL = "https://www.amazon.com.tr"
+
+    PROFILES = [
+        (
+            "chrome120",
+            '"Not A(Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        ),
+        (
+            "chrome119",
+            '"Google Chrome";v="119", "Chromium";v="119", "Not?A_Brand";v="24"',
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
+        ),
+        (
+            "safari15_5",
+            None,
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15",
+        ),
+    ]
 
     def __init__(self, session=None) -> None:
         super().__init__()
         self._local = threading.local()
+        self._custom_session = session
+
+    def _get_current_profile(self):
+        idx = getattr(self._local, "profile_idx", 0)
+        return self.PROFILES[idx % len(self.PROFILES)]
+
+    def _rotate_profile(self):
+        curr = getattr(self._local, "profile_idx", 0)
+        self._local.profile_idx = curr + 1
+        self._local.session = None
 
     @property
     def cffi_session(self):
+        if self._custom_session is not None:
+            return self._custom_session
         if not hasattr(self._local, "session") or self._local.session is None:
-            self._local.session = cffi_requests.Session(impersonate="chrome124")
+            imp, _, _ = self._get_current_profile()
+            self._local.session = cffi_requests.Session(impersonate=imp)
         return self._local.session
 
     @cffi_session.setter
     def cffi_session(self, val):
-        if not hasattr(self, "_local"):
-            self._local = threading.local()
-        self._local.session = val
+        self._custom_session = val
+
+    def get_headers(self, custom_headers: Optional[dict] = None) -> dict:
+        _, sec_ch, ua = self._get_current_profile()
+        h = {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Cache-Control": "no-cache",
+            "Pragma": "no-cache",
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": '"Windows"',
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "Upgrade-Insecure-Requests": "1",
+            "User-Agent": ua,
+            **(custom_headers or {}),
+        }
+        if sec_ch:
+            h["Sec-Ch-Ua"] = sec_ch
+        return h
 
     @staticmethod
     def canonicalize_url(url: str) -> str:
@@ -56,28 +106,37 @@ class AmazonScraper(BaseScraper):
         return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
 
     def fetch_html(self, url: str, headers: Optional[dict] = None) -> str:
-        """Fetches raw HTML from Amazon using curl_cffi Chrome impersonation with automatic retry."""
-        req_headers = {
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-            "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Cache-Control": "no-cache, no-store, must-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0",
-            "DNT": "1",
-            "Upgrade-Insecure-Requests": "1",
-            **(headers or {}),
-        }
+        """
+        Fetches raw HTML from Amazon with automatic profile rotation and retry on 503/CAPTCHA.
+        Uses a fresh session per request when not mocked, preventing session fingerprinting.
+        """
         last_err = None
-        for attempt in range(1, 4):
+        for attempt in range(len(self.PROFILES) + 1):
             try:
+                # Refresh session if not explicitly injected
+                if self._custom_session is None and attempt > 0:
+                    self._rotate_profile()
+
+                req_headers = self.get_headers(headers)
                 resp = self.cffi_session.get(url, headers=req_headers, timeout=25, verify=False)
+                
+                # Check for Amazon anti-bot response
+                if resp.status_code == 503 or "validateCaptcha" in resp.text:
+                    self._rotate_profile()
+                    time.sleep(1.2)
+                    continue
+
                 resp.raise_for_status()
+                # Clean up session so next request gets fresh socket
+                if self._custom_session is None:
+                    self._local.session = None
                 return resp.text
             except Exception as e:
                 last_err = e
-                if attempt < 3:
-                    time.sleep(1.5)
-        raise last_err
+                self._rotate_profile()
+                time.sleep(1.2)
+
+        raise last_err or RuntimeError(f"Amazon request failed for {url}")
 
     def clean_price(self, price_str: str) -> float:
         """
@@ -149,21 +208,48 @@ class AmazonScraper(BaseScraper):
             is_in_stock = False
 
         # 3. Price extraction
-        # Current price (price to pay)
-        price_el = (
-            soup.select_one("#corePriceDisplay_desktop_feature_div span.a-price span.a-offscreen")
-            or soup.select_one("#corePrice_desktop span.a-price span.a-offscreen")
-            or soup.select_one("span.a-price.aok-align-center span.a-offscreen")
-            or soup.select_one("span.apexPriceToPay span.a-offscreen")
-            or soup.select_one("span.a-price span.a-offscreen")
-        )
-
+        # Iterate over all price containers in priority order
+        price_selectors = [
+            "#corePrice_feature_div span.a-price",
+            "#desktop_buybox span.a-price",
+            "#buybox span.a-price",
+            "span.apex-pricetopay-value",
+            "#corePriceDisplay_desktop_feature_div span.a-price",
+            "#corePrice_desktop span.a-price",
+            "span.priceToPay",
+            "span.apexPriceToPay",
+            "span.a-price.aok-align-center",
+            "#tp_price_block_total_price_ww",
+            "span.a-price",
+        ]
         current_price = None
-        if price_el:
-            try:
-                current_price = self.clean_price(price_el.get_text())
-            except ValueError:
-                current_price = None
+        for sel in price_selectors:
+            for p_elem in soup.select(sel):
+                offscreen = p_elem.select_one("span.a-offscreen")
+                if offscreen and offscreen.get_text(strip=True):
+                    txt = offscreen.get_text(strip=True)
+                    if re.search(r"\d", txt):
+                        try:
+                            val = self.clean_price(txt)
+                            if val and val > 0:
+                                current_price = val
+                                break
+                        except ValueError:
+                            pass
+                whole = p_elem.select_one("span.a-price-whole")
+                if whole and whole.get_text(strip=True):
+                    w_text = whole.get_text(strip=True).replace(".", "").replace(",", "").strip()
+                    fraction = p_elem.select_one("span.a-price-fraction")
+                    f_text = fraction.get_text(strip=True) if fraction else "00"
+                    try:
+                        val = float(f"{w_text}.{f_text}")
+                        if val and val > 0:
+                            current_price = val
+                            break
+                    except ValueError:
+                        pass
+            if current_price is not None:
+                break
 
         if current_price is None:
             # If no price could be found and product is out of stock, default price to 0.0
@@ -173,16 +259,26 @@ class AmazonScraper(BaseScraper):
                 return None
 
         # 4. Basis price / Campaign (if on deal / discount)
-        basis_el = (
-            soup.select_one("span.basisPrice span.a-offscreen")
-            or soup.select_one("span.a-text-price span.a-offscreen")
-        )
+        basis_selectors = [
+            "span.basisPrice span.a-offscreen",
+            "span.a-text-price span.a-offscreen",
+            "span.basisPrice",
+            "span.a-text-price",
+        ]
         basis_price = None
-        if basis_el:
-            try:
-                basis_price = self.clean_price(basis_el.get_text())
-            except ValueError:
-                basis_price = None
+        for b_sel in basis_selectors:
+            for b_elem in soup.select(b_sel):
+                b_txt = b_elem.get_text(strip=True)
+                if b_txt and re.search(r"\d", b_txt):
+                    try:
+                        b_val = self.clean_price(b_txt)
+                        if b_val and b_val > (current_price or 0):
+                            basis_price = b_val
+                            break
+                    except ValueError:
+                        pass
+            if basis_price is not None:
+                break
 
         normal_price = current_price
         campaign_price = None
@@ -244,12 +340,25 @@ class AmazonScraper(BaseScraper):
 
             # Price
             price_el = card.select_one("span.a-price span.a-offscreen")
-            if not price_el:
-                continue
+            price = None
+            if price_el and price_el.get_text(strip=True):
+                try:
+                    price = self.clean_price(price_el.get_text())
+                except ValueError:
+                    price = None
 
-            try:
-                price = self.clean_price(price_el.get_text())
-            except ValueError:
+            if price is None:
+                whole = card.select_one("span.a-price span.a-price-whole")
+                if whole and whole.get_text(strip=True):
+                    w_text = whole.get_text(strip=True).replace(".", "").replace(",", "").strip()
+                    fraction = card.select_one("span.a-price span.a-price-fraction")
+                    f_text = fraction.get_text(strip=True) if fraction else "00"
+                    try:
+                        price = float(f"{w_text}.{f_text}")
+                    except ValueError:
+                        price = None
+
+            if price is None:
                 continue
 
             # Basis price
