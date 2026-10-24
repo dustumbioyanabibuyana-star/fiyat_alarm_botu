@@ -654,9 +654,11 @@ class PriceTrackerEngine:
             time.sleep(delay)
 
     async def _apply_jitter_async(self) -> None:
-        """Applies a non-blocking randomized jitter pause between HTTP requests."""
+        """Applies a non-blocking randomized micro-jitter pause between HTTP requests."""
         if self.jitter_max > 0:
-            delay = random.uniform(self.jitter_min, self.jitter_max)
+            # In async mode with multi-retailer interleaving and domain semaphores,
+            # a tight 0.15s - 0.40s micro-jitter prevents bursting without adding 3.5s dead stalls.
+            delay = random.uniform(min(0.15, self.jitter_min), min(0.40, self.jitter_max))
             await asyncio.sleep(delay)
 
     def get_next_interval(self) -> int:
@@ -1144,6 +1146,17 @@ class PriceTrackerEngine:
             except Exception:
                 return "other"
 
+        def _get_domain_limit(d: str) -> int:
+            if "amazon" in d:
+                return 3
+            if "incehesap" in d:
+                return 6
+            if "vatan" in d:
+                return 4
+            if "mediamarkt" in d:
+                return 3
+            return max_concurrency_per_domain
+
         self.current_cycle += 1
         active_categories = [c for c in self.categories if self.is_target_due(c)]
         interleaved_categories = self.interleave_targets(active_categories)
@@ -1159,8 +1172,7 @@ class PriceTrackerEngine:
                 return
 
             domain = _get_domain(url)
-            limit = 1 if "amazon" in domain else max_concurrency_per_domain
-            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(limit))
+            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(_get_domain_limit(domain)))
             store_label = self.get_store_label(url)
 
             try:
@@ -1210,8 +1222,7 @@ class PriceTrackerEngine:
                 return
 
             domain = _get_domain(url)
-            limit = 1 if "amazon" in domain else max_concurrency_per_domain
-            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(limit))
+            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(_get_domain_limit(domain)))
             store_label = self.get_store_label(url)
 
             try:
