@@ -70,14 +70,30 @@ class ItopyaScraper(BaseScraper):
 
     def fetch_html(self, url: str, headers: Optional[dict] = None) -> str:
         """
-        Fetches category or product HTML.
+        Fetches category or product HTML with retry on transient network/timeout drops.
         If URL is an unpaginated Itopya category page, automatically checks total product
         count and fetches the last page (?pg=N) so that all accumulated products are retrieved.
         """
         req_headers = {**self.DEFAULT_HEADERS, **(headers or {})}
-        resp = self.session.get(url, headers=req_headers, timeout=20)
-        resp.raise_for_status()
-        first_html = resp.text
+        
+        last_err = None
+        first_html = None
+        for attempt in range(1, 3):
+            try:
+                resp = self.session.get(url, headers=req_headers, timeout=25)
+                resp.raise_for_status()
+                first_html = resp.text
+                break
+            except Exception as e:
+                last_err = e
+                if attempt < 2:
+                    import time
+                    time.sleep(1.5)
+
+        if first_html is None:
+            if last_err:
+                raise last_err
+            raise ConnectionError(f"İtopya sayfası yüklenemedi: {url}")
 
         # If it's a category listing and no 'pg=' parameter is specified:
         if ("itopya.com" in url and "pg=" not in url) and any(
@@ -88,7 +104,7 @@ class ItopyaScraper(BaseScraper):
                 delimiter = "&" if "?" in url else "?"
                 full_url = f"{url}{delimiter}pg={last_page}"
                 try:
-                    full_resp = self.session.get(full_url, headers=req_headers, timeout=25)
+                    full_resp = self.session.get(full_url, headers=req_headers, timeout=30)
                     full_resp.raise_for_status()
                     return full_resp.text
                 except Exception:
