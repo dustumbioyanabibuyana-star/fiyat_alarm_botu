@@ -468,3 +468,49 @@ class Database:
                 LIMIT ?
             """, (limit,))
             return [dict(row) for row in cursor.fetchall()]
+
+    def find_cross_store_prices(self, title: str, current_store: str, limit: int = 3) -> List[Dict[str, Any]]:
+        """
+        Finds matching/identical products in other stores based on distinctive hardware keywords.
+        Returns list of dicts with keys: 'store', 'price', 'title', 'url'.
+        """
+        import re
+        tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9\-]+", title) if len(t) >= 3]
+        strong_tokens = [t for t in tokens if any(c.isdigit() for c in t) and len(t) >= 4]
+        if not strong_tokens:
+            strong_tokens = [t for t in tokens if len(t) >= 5][:2]
+
+        if not strong_tokens:
+            return []
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            query_conds = []
+            params: List[Any] = [current_store]
+            for token in strong_tokens[:2]:
+                query_conds.append("LOWER(title) LIKE ?")
+                params.append(f"%{token}%")
+
+            where_clause = " AND ".join(query_conds)
+            sql = f"""
+                SELECT store, current_price, title, url
+                FROM products
+                WHERE store != ?
+                  AND is_in_stock = 1
+                  AND current_price > 0
+                  AND {where_clause}
+                GROUP BY store
+                ORDER BY current_price ASC
+                LIMIT ?
+            """
+            params.append(limit)
+            cursor.execute(sql, tuple(params))
+            results = []
+            for row in cursor.fetchall():
+                results.append({
+                    "store": row["store"],
+                    "price": float(row["current_price"]),
+                    "title": row["title"],
+                    "url": row["url"],
+                })
+            return results

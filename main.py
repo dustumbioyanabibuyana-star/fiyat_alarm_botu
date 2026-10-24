@@ -916,6 +916,17 @@ class PriceTrackerEngine:
                         except Exception:
                             fake_analysis = None
 
+                        is_glitch = bool(discount_pct >= 50.0 and saving_tl >= 2500.0)
+                        is_all_time_low = bool(old_lowest is not None and old_lowest > 0 and new_price < (old_lowest - 1.0))
+                        try:
+                            cross_store_matches = self.db.find_cross_store_prices(
+                                title=parsed.title,
+                                current_store=updated_row.get("store", ""),
+                                limit=3,
+                            )
+                        except Exception:
+                            cross_store_matches = []
+
                         self.notifier.send_price_drop(
                             updated_row,
                             old_price=old_price,
@@ -923,6 +934,9 @@ class PriceTrackerEngine:
                             is_lowest=is_lowest,
                             fake_analysis=fake_analysis,
                             is_vip=is_vip,
+                            is_glitch=is_glitch,
+                            is_all_time_low=is_all_time_low,
+                            cross_store_matches=cross_store_matches,
                         )
                         stats["price_drops"] += 1
                     else:

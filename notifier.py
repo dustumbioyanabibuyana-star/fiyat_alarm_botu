@@ -227,33 +227,26 @@ class TelegramNotifier:
             return 2
         return 1
 
-    def send_price_drop(
+    def format_price_drop_message(
         self,
         product: Union[Dict[str, Any], Any],
         old_price: float,
         new_price: float,
         is_lowest: bool = False,
         fake_analysis: Optional[Dict[str, Any]] = None,
-        chart_bytes: Optional[bytes] = None,
+        is_glitch: bool = False,
+        is_all_time_low: bool = False,
+        cross_store_matches: Optional[List[Dict[str, Any]]] = None,
         is_vip: bool = False,
-    ) -> bool:
-        """
-        Constructs and sends a rich tiered price drop notification.
-        Includes saving TL, discount percentage, campaign badges, and clickable HTML link.
-        Front-loads the discount percentage and provides clear visual distinction for price errors.
-        """
+    ) -> str:
+        """Formats rich HTML text for price drop alerts including glitch and cross-store badges."""
         info = self._extract_product_info(product)
         title_escaped = html.escape(info["title"], quote=False)
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
 
-        if new_price <= 0:
-            logger.warning(f"send_price_drop iptal edildi: new_price <= 0 ({new_price} TL). Bildirim gönderilmeyecek.")
-            return False
-
         saving_tl = max(0.0, old_price - new_price)
-        discount_pct = ((old_price - new_price) / old_price * 100.0) if old_price > 0 else 0.0
-
+        discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
         tier = self.get_alert_tier(saving_tl, discount_pct)
 
         # Check if this is a known night campaign
@@ -270,9 +263,11 @@ class TelegramNotifier:
             else:
                 campaign_badge = f"🎁 <b>{html.escape(camp_str, quote=False)}</b>"
 
-        # 1. Header & Urgency Banner (Only for Tier 3 Glitches and Tier 2 Hot Deals; no redundant "FİYAT DÜŞÜŞÜ" or "TARİHİ EN DÜŞÜK FİYAT")
-        header_lines = []
-        if tier == 3:
+        header_lines: List[str] = []
+        if is_glitch:
+            header_lines.append("🚨🚨🚨 <b>[OLASI FİYAT HATASI / ACİL KUPON İHTİMALİ]</b> 🚨🚨🚨")
+            header_lines.append("⚡ <b>SANİYELER İÇİNDE BİTEBİLİR - HEMEN AL!</b>")
+        elif tier == 3:
             header_lines = [
                 "🚨🚨🚨 <b>[FİYAT HATASI / GLITCH]</b> 🚨🚨🚨",
                 "⚡ <b>SANİYELER İÇİNDE BİTEBİLİR - HEMEN AL!</b>",
@@ -288,42 +283,39 @@ class TelegramNotifier:
                 header_lines = [
                     f"🔥 <b>SICAK FIRSAT YAKALANDI! (%{discount_pct:.1f} İndirim)</b>"
                 ]
-        # Tier 1 has no header banner per user request (clean layout directly starting with product line)
-        # "Tarihi En Düşük Fiyat" phrases removed per user request
+
+        if is_all_time_low:
+            header_lines.append("🔥 <b>TÜM ZAMANLARIN EN DİP FİYATI (ATL)</b>")
+
         if is_vip:
             header_lines.insert(0, "🎯 <b>[ÖNCELİKLİ TAKİP / VIP ÜRÜN]</b>")
 
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
         badge_str = f" • {campaign_badge}" if campaign_badge else ""
 
-        # 2. Price formatting & Action button by tier (Vertical "Seçenek 1: Açık ve Net" Layout)
-        if tier == 3:
+        if is_glitch or tier == 3:
             price_section = (
                 f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
                 f"💥 <b>YENİ FİYAT:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
                 f"💰 <b>NAKİT KAZANÇ:</b> <b>{self.format_price(saving_tl)}!</b>"
             )
-            button_text = "⚡ KOŞ HEMEN AL / FİYAT HATASI ⚡"
         elif tier == 2:
             price_section = (
                 f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
                 f"🔥 <b>Yeni Fiyat:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
                 f"💰 <b>Net Kazanç:</b> <b>{self.format_price(saving_tl)}</b>"
             )
-            button_text = "🔥 Fırsatı Yakala / Satın Al"
         else:
             price_section = (
                 f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
                 f"💳 <b>Yeni Fiyat:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
                 f"💰 <b>Tasarruf:</b> <b>{self.format_price(saving_tl)}</b>"
             )
-            button_text = "🛍️ Ürünü İncele / Satın Al"
 
         header_prefix = ("\n".join(header_lines) + "\n\n") if header_lines else ""
         product_line = f'📦 <b>(%{discount_pct:.1f})</b> <a href="{url}"><b>{title_escaped}</b></a>'
         store_line = f"🏪 <b>{store}</b>{category_str}{badge_str}"
 
-        # Clean, modern mobile card layout without wrapping divider artifacts
         message = (
             f"{header_prefix}"
             f"{product_line}\n"
@@ -336,6 +328,60 @@ class TelegramNotifier:
         elif fake_analysis and fake_analysis.get("is_fake"):
             med = self.format_price(fake_analysis.get("median_price"))
             message += f"\n\n⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı | Piyasa medyanı: <b>{med}</b>"
+
+        if cross_store_matches:
+            market_parts = [f"{m['store']}: {self.format_price(m['price'])}" for m in cross_store_matches]
+            message += f"\n\n💡 <b>Piyasa:</b> " + " | ".join(market_parts)
+
+        return message
+
+    def send_price_drop(
+        self,
+        product: Union[Dict[str, Any], Any],
+        old_price: float,
+        new_price: float,
+        is_lowest: bool = False,
+        fake_analysis: Optional[Dict[str, Any]] = None,
+        chart_bytes: Optional[bytes] = None,
+        is_vip: bool = False,
+        is_glitch: bool = False,
+        is_all_time_low: bool = False,
+        cross_store_matches: Optional[List[Dict[str, Any]]] = None,
+    ) -> bool:
+        """
+        Constructs and sends a rich tiered price drop notification.
+        Includes saving TL, discount percentage, campaign badges, and clickable HTML link.
+        Front-loads the discount percentage and provides clear visual distinction for price errors.
+        """
+        info = self._extract_product_info(product)
+        title_escaped = html.escape(info["title"], quote=False)
+
+        if new_price <= 0:
+            logger.warning(f"send_price_drop iptal edildi: new_price <= 0 ({new_price} TL). Bildirim gönderilmeyecek.")
+            return False
+
+        message = self.format_price_drop_message(
+            product=product,
+            old_price=old_price,
+            new_price=new_price,
+            is_lowest=is_lowest,
+            fake_analysis=fake_analysis,
+            is_glitch=is_glitch,
+            is_all_time_low=is_all_time_low,
+            cross_store_matches=cross_store_matches,
+            is_vip=is_vip,
+        )
+
+        saving_tl = max(0.0, old_price - new_price)
+        discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
+        tier = self.get_alert_tier(saving_tl, discount_pct)
+
+        if is_glitch or tier == 3:
+            button_text = "⚡ KOŞ HEMEN AL / FİYAT HATASI ⚡"
+        elif tier == 2:
+            button_text = "🔥 Fırsatı Yakala / Satın Al"
+        else:
+            button_text = "🛍️ Ürünü İncele / Satın Al"
 
         product_id = info.get("id") or (product.get("id") if isinstance(product, dict) else getattr(product, "id", None))
         if product_id:
