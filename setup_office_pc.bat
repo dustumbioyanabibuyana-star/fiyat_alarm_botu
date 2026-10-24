@@ -1,5 +1,4 @@
 @echo off
-chcp 65001 > nul
 title Fiyat Alarm Botu - Ofis ve Yeni Bilgisayar Ilk Kurulum Sihirbazi
 
 echo ========================================================
@@ -11,26 +10,39 @@ cd /d "%~dp0"
 
 :: 1. Python Bul
 set "PY_CMD="
-where python >nul 2>nul && set "PY_CMD=python"
-if not defined PY_CMD (
-    where py >nul 2>nul && set "PY_CMD=py -3"
+
+if exist ".venv\Scripts\python.exe" (
+    set "PY_CMD=.venv\Scripts\python.exe"
+    goto py_ready
 )
-if not defined PY_CMD (
-    for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
-        if exist "%%D\python.exe" set "PY_CMD=%%D\python.exe"
-    )
+
+where python >nul 2>nul
+if %errorlevel% equ 0 (
+    set "PY_CMD=python"
+    goto py_ready
 )
-if not defined PY_CMD (
-    for /d %%D in ("%ProgramFiles%\Python3*") do (
-        if exist "%%D\python.exe" set "PY_CMD=%%D\python.exe"
+
+where py >nul 2>nul
+if %errorlevel% equ 0 (
+    set "PY_CMD=py -3"
+    goto py_ready
+)
+
+if exist "%LOCALAPPDATA%\Programs\Python" (
+    for /f "delims=" %%I in ('dir /b /ad /o-n "%LOCALAPPDATA%\Programs\Python\Python3*" 2^>nul') do (
+        if exist "%LOCALAPPDATA%\Programs\Python\%%I\python.exe" (
+            set "PY_CMD=%LOCALAPPDATA%\Programs\Python\%%I\python.exe"
+            goto py_ready
+        )
     )
 )
 
+:py_ready
 if not defined PY_CMD (
     echo [HATA] Python bu bilgisayarda bulunamadi!
     echo.
-    echo Lutfen https://www.python.org/downloads/ adresinden Python'i indirin.
-    echo Kurulum sirasinda "Add python.exe to PATH" secenegini isaretlemeyi UNUTMAYIN!
+    echo Lutfen https://www.python.org/downloads/ adresinden Python indirin.
+    echo Kurulum sirasinda Add python.exe to PATH secenegini isaretlemeyi UNUTMAYIN!
     echo.
     pause
     exit /b 1
@@ -56,7 +68,7 @@ echo [*] Gerekli Python kutuphaneleri yukleniyor...
 if %errorlevel% neq 0 (
     echo.
     echo [UYARI] Genel yukleme yetki veya sistem kisitlamasi nedeniyle basarisiz oldu.
-    echo [*] Izole sanal ortam (.venv) olusturuluyor...
+    echo [*] Izole sanal ortam olusturuluyor...
     "%PY_CMD%" -m venv .venv
     if exist ".venv\Scripts\python.exe" (
         .venv\Scripts\python.exe -m pip install --upgrade pip
@@ -67,11 +79,6 @@ if %errorlevel% neq 0 (
 echo.
 echo [*] Dogrulama testi yapiliyor...
 "%PY_CMD%" -c "import yaml, requests, bs4, colorama, curl_cffi, matplotlib; print('[OK] Tum gerekli kutuphaneler basariyla calisiyor!')"
-if %errorlevel% neq 0 (
-    if exist ".venv\Scripts\python.exe" (
-        .venv\Scripts\python.exe -c "import yaml, requests, bs4, colorama, curl_cffi, matplotlib; print('[OK] Tum gerekli kutuphaneler (.venv icinde) basariyla calisiyor!')"
-    )
-)
 
 echo.
 echo ========================================================

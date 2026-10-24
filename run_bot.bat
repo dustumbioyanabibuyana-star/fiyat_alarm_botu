@@ -1,6 +1,5 @@
 @echo off
-chcp 65001 > nul
-title Fiyat Alarm Botu - Vatan / MediaMarkt / Amazon / Teknosa / İncehesap / İtopya
+title Fiyat Alarm Botu - Vatan / MediaMarkt / Amazon / Teknosa / Incehesap / Itopya
 
 echo ========================================================
 echo         FIYAT ALARM BOTU - SUPERVISOR BASLATICI
@@ -10,53 +9,41 @@ echo.
 :: 1. Calisma dizinini bu bat dosyasinin bulundugu klasor yap
 cd /d "%~dp0"
 
-:: 2. Python yorumlayicisini otomatik bul (PATH, py launcher veya yerel dizinler)
+:: 2. Python yorumlayicisini otomatik bul
 set "PY_CMD="
 
 if exist ".venv\Scripts\python.exe" (
     set "PY_CMD=.venv\Scripts\python.exe"
-    goto python_found
+    goto :py_ready
 )
 
 where python >nul 2>nul
 if %errorlevel% equ 0 (
     set "PY_CMD=python"
-    goto python_found
+    goto :py_ready
 )
 
 where py >nul 2>nul
 if %errorlevel% equ 0 (
     set "PY_CMD=py -3"
-    goto python_found
+    goto :py_ready
 )
 
-for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
-    if exist "%%D\python.exe" (
-        set "PY_CMD=%%D\python.exe"
-        goto python_found
+if exist "%LOCALAPPDATA%\Programs\Python" (
+    for /f "delims=" %%I in ('dir /b /ad /o-n "%LOCALAPPDATA%\Programs\Python\Python3*" 2^>nul') do (
+        if exist "%LOCALAPPDATA%\Programs\Python\%%I\python.exe" (
+            set "PY_CMD=%LOCALAPPDATA%\Programs\Python\%%I\python.exe"
+            goto :py_ready
+        )
     )
 )
 
-for /d %%D in ("%ProgramFiles%\Python3*") do (
-    if exist "%%D\python.exe" (
-        set "PY_CMD=%%D\python.exe"
-        goto python_found
-    )
-)
-
-for /d %%D in ("%ProgramFiles(x86)%\Python3*") do (
-    if exist "%%D\python.exe" (
-        set "PY_CMD=%%D\python.exe"
-        goto python_found
-    )
-)
-
-:python_found
+:py_ready
 if not defined PY_CMD (
     echo [HATA] Bu bilgisayarda Python yuklu bulunamadi!
     echo.
-    echo Lutfen https://www.python.org/downloads/ adresinden Python'i indirin ve kurun.
-    echo ONEMLI: Kurulum ekraninda "Add python.exe to PATH" secenegini mutlaka ISARETLEYIN!
+    echo Lutfen https://www.python.org/downloads/ adresinden Python indirin ve kurun.
+    echo ONEMLI: Kurulum sirasinda Add python.exe to PATH secenegini mutlaka ISARETLEYIN!
     echo.
     pause
     exit /b 1
@@ -72,20 +59,20 @@ if not exist "config.yaml" (
     )
 )
 
-:: 4. Otomatik Bagimlilik Kontrolu (Ofis bilgisayarinda ilk calistirmada eksik paketleri yukler)
+:: 4. Otomatik Bagimlilik Kontrolu - Ofis bilgisayarinda eksik paketleri yukler
 "%PY_CMD%" -c "import yaml, requests, bs4, colorama, curl_cffi, matplotlib" >nul 2>nul
 if %errorlevel% neq 0 (
     echo.
     echo ========================================================
     echo [*] Gerekli Python kutuphaneleri eksik tespit edildi.
-    echo [*] Paketler otomatik kuruluyor (Bu islem sadece ilk seferde bir defa yapilir)...
+    echo [*] Paketler otomatik kuruluyor - bu islem sadece ilk seferde yapilir...
     echo ========================================================
     echo.
     "%PY_CMD%" -m pip install -r requirements.txt
     if %errorlevel% neq 0 (
         echo.
         echo [UYARI] Genel yukleme basarisiz oldu veya yetki yetmedi.
-        echo [*] Yerel sanal ortam (.venv) olusturularak yukleniyor...
+        echo [*] Yerel sanal ortam olusturularak yukleniyor...
         "%PY_CMD%" -m venv .venv
         if exist ".venv\Scripts\python.exe" (
             set "PY_CMD=.venv\Scripts\python.exe"
@@ -102,7 +89,7 @@ set BOT_SUPERVISED=1
 
 echo [*] Python Yorumlayicisi: %PY_CMD%
 echo [*] Fiyat Alarm Botu baslatiliyor...
-echo [*] Kod veya ayar degisikliginde otomatik yeniden baslatilacaktir (Hot-Reload).
+echo [*] Kod veya ayar degisikliginde otomatik yeniden baslatilacaktir - Hot-Reload aktif.
 echo [*] Durdurmak icin pencereyi kapatabilir veya Ctrl + C tuslarina basabilirsiniz.
 echo.
 
@@ -132,9 +119,9 @@ if %EXIT_CODE% equ 0 (
 
 echo.
 echo ========================================================
-echo [UYARI] Bot beklenmedik bir sekilde sonlandi (Hata Kodu: %EXIT_CODE%).
+echo [UYARI] Bot beklenmedik bir sekilde sonlandi - Hata Kodu: %EXIT_CODE%
 echo 5 saniye icinde otomatik olarak yeniden baslatilacak...
-echo (Durdurmak icin pencereyi kapatin veya Ctrl + C tuslarina basin)
+echo Durdurmak icin pencereyi kapatin veya Ctrl + C tuslarina basin.
 echo ========================================================
 timeout /t 5 /nobreak >nul
 goto loop
