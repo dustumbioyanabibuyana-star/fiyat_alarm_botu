@@ -318,9 +318,11 @@ class TelegramNotifier:
             f"{price_section}"
         )
 
-        if fake_analysis and fake_analysis.get("is_fake"):
+        if fake_analysis and fake_analysis.get("compact_badge"):
+            message += f"\n\n{fake_analysis['compact_badge']}"
+        elif fake_analysis and fake_analysis.get("is_fake"):
             med = self.format_price(fake_analysis.get("median_price"))
-            message += f"\n\n⚠️ <b>[ŞÜPHELİ / SUNİ İNDİRİM]:</b> Fiyat son günlerde şişirilip indirilmiş olabilir. Normal piyasa medyanı: <b>{med}</b>"
+            message += f"\n\n⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı | Piyasa medyanı: <b>{med}</b>"
 
         reply_markup = {
             "inline_keyboard": [
