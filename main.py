@@ -32,6 +32,7 @@ if __package__:
     from .database import Database
     from .notifier import TelegramNotifier
     from .telegram_bot import TelegramBotService
+    from .discord_notifier import DiscordNotifier
     from .scrapers.base import ParsedProduct, is_accessory_for_category
     from .scrapers.vatan import VatanScraper
     from .scrapers.teknosa import TeknosaScraper
@@ -46,6 +47,7 @@ else:
     from database import Database
     from notifier import TelegramNotifier
     from telegram_bot import TelegramBotService
+    from discord_notifier import DiscordNotifier
     from scrapers.base import ParsedProduct, is_accessory_for_category
     from scrapers.vatan import VatanScraper
     from scrapers.teknosa import TeknosaScraper
@@ -401,6 +403,12 @@ class PriceTrackerEngine:
                 chat_id=self.telegram_chat_id,
             )
 
+        # Discord Webhook Notifier
+        self.discord_notifier = DiscordNotifier(
+            webhook_url=getattr(self, "discord_webhook_url", ""),
+            enabled=getattr(self, "discord_enabled", False),
+        )
+
         # Telegram interactive service (Phase 2 Two-Way Bot)
         self.telegram_bot = TelegramBotService(
             notifier=self.notifier,
@@ -555,6 +563,11 @@ class PriceTrackerEngine:
         tg_cfg = config_data.get("telegram") or {}
         self.telegram_bot_token = str(tg_cfg.get("bot_token") or "")
         self.telegram_chat_id = str(tg_cfg.get("chat_id") or "")
+
+        # Discord settings
+        discord_cfg = config_data.get("discord") or {}
+        self.discord_webhook_url = str(discord_cfg.get("webhook_url") or "")
+        self.discord_enabled = bool(discord_cfg.get("enabled", False))
 
         # General engine settings
         settings = config_data.get("settings") or {}
@@ -768,6 +781,11 @@ class PriceTrackerEngine:
                     if target_key not in self._alerted_targets:
                         self._alerted_targets.add(target_key)
                         self.notifier.send_target_hit(updated_row, rule)
+                        if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
+                            try:
+                                self.discord_notifier.send_target_alert(updated_row, target_price=float(rule.get("max_price", 0)))
+                            except Exception:
+                                pass
 
         if is_new:
             stats["new_products"] += 1
@@ -823,6 +841,11 @@ class PriceTrackerEngine:
                 )
                 if notify_restock:
                     self.notifier.send_restock(updated_row)
+                    if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
+                        try:
+                            self.discord_notifier.send_restock(updated_row)
+                        except Exception:
+                            pass
                     stats["restocks"] += 1
                 else:
                     logger.debug(f"[Stok Bildirimi Atlandı] {parsed.title} için notify_restock kapalı.")
@@ -953,6 +976,20 @@ class PriceTrackerEngine:
                             is_all_time_low=is_all_time_low,
                             cross_store_matches=cross_store_matches,
                         )
+                        if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
+                            try:
+                                self.discord_notifier.send_price_drop(
+                                    updated_row,
+                                    old_price=old_price,
+                                    new_price=new_price,
+                                    is_lowest=is_lowest,
+                                    is_glitch=is_glitch,
+                                    is_all_time_low=is_all_time_low,
+                                    cross_store_matches=cross_store_matches,
+                                    is_vip=is_vip,
+                                )
+                            except Exception as e:
+                                logger.debug(f"Discord fiyat bildirimi hatası: {e}")
                         stats["price_drops"] += 1
                     else:
                         vip_tag = " [VIP]" if is_vip else ""

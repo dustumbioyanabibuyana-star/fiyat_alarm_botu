@@ -5,6 +5,10 @@ telegram:
   bot_token: "YOUR_TELEGRAM_BOT_TOKEN_HERE" # Telegram @BotFather'dan alınan bot token'ı
   chat_id: "YOUR_TELEGRAM_CHAT_ID_HERE"   # Bildirimlerin gönderileceği Telegram sohbet ID'si
 
+discord:
+  webhook_url: "" # Discord Webhook URL
+  enabled: false  # Discord bildirimleri
+
 settings:
   interval_seconds: 75       # Döngüler arası temel bekleme süresi (75 saniye)
   interval_jitter_range: 15   # Dinamik bekleme sapması: ±15 saniye (Döngüler 60-90 sn arası rastgele bekler, bot algılanmasını sıfırlar)
