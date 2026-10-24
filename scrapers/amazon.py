@@ -173,14 +173,19 @@ class AmazonScraper(BaseScraper):
         """
         Parses an Amazon Turkey single product page.
         Extracts title, effective price, basis/campaign price (if discounted), and stock status.
+        Scopes strictly to #ppd (Product Page Detail) to prevent recommendation carousels,
+        sponsored ads, and related product cards from bleeding false prices into the primary item.
         """
         if not html:
             return None
 
         soup = BeautifulSoup(html, "html.parser")
 
+        # Scope exclusively to the main product detail container (#ppd)
+        ppd = soup.find(id="ppd") or soup.find(id="dp") or soup
+
         # 1. Product Title
-        title_el = soup.find(id="productTitle")
+        title_el = ppd.find(id="productTitle") or soup.find(id="productTitle")
         if title_el:
             title = title_el.get_text(strip=True)
         elif soup.title:
@@ -192,7 +197,12 @@ class AmazonScraper(BaseScraper):
             return None
 
         # 2. Stock Availability
-        avail_el = soup.select_one("#availability span") or soup.select_one("#availability")
+        avail_el = (
+            ppd.select_one("#availability span")
+            or ppd.select_one("#availability")
+            or soup.select_one("#availability span")
+            or soup.select_one("#availability")
+        )
         avail_text = avail_el.get_text(strip=True).lower() if avail_el else ""
         out_of_stock_keywords = [
             "mevcut değil",
@@ -200,15 +210,21 @@ class AmazonScraper(BaseScraper):
             "stokta yok",
             "currently unavailable",
             "temporarily out of stock",
+            "stoğa gelince bildir",
         ]
         is_in_stock = not any(kw in avail_text for kw in out_of_stock_keywords)
 
-        # Check outOfStock div or buybox availability
-        if soup.select_one("#outOfStock") and not soup.select_one(".a-price .a-offscreen"):
-            is_in_stock = False
+        # Check outOfStock div, unqualified buybox, or buybox availability
+        if (
+            ppd.select_one("#outOfStock")
+            or ppd.select_one("#unqualifiedBuyBox")
+            or ppd.select_one("#buybox-see-all-buying-choices")
+            or soup.select_one("#unqualifiedBuyBox")
+        ):
+            if not ppd.select_one("span.a-price span.a-offscreen"):
+                is_in_stock = False
 
-        # 3. Price extraction
-        # Iterate over all price containers in priority order
+        # 3. Price extraction (ONLY within ppd)
         price_selectors = [
             "#corePrice_feature_div span.a-price",
             "#desktop_buybox span.a-price",
@@ -224,7 +240,7 @@ class AmazonScraper(BaseScraper):
         ]
         current_price = None
         for sel in price_selectors:
-            for p_elem in soup.select(sel):
+            for p_elem in ppd.select(sel):
                 offscreen = p_elem.select_one("span.a-offscreen")
                 if offscreen and offscreen.get_text(strip=True):
                     txt = offscreen.get_text(strip=True)
@@ -252,13 +268,14 @@ class AmazonScraper(BaseScraper):
                 break
 
         if current_price is None:
-            # If no price could be found and product is out of stock, default price to 0.0
-            if not is_in_stock:
+            # If no price could be found and product is out of stock / buybox unavailable, default price to 0.0
+            if not is_in_stock or ppd.select_one("#unqualifiedBuyBox") or ppd.select_one("#buybox-see-all-buying-choices"):
                 current_price = 0.0
+                is_in_stock = False
             else:
                 return None
 
-        # 4. Basis price / Campaign (if on deal / discount)
+        # 4. Basis price / Campaign (if on deal / discount, ONLY within ppd)
         basis_selectors = [
             "span.basisPrice span.a-offscreen",
             "span.a-text-price span.a-offscreen",
@@ -267,7 +284,7 @@ class AmazonScraper(BaseScraper):
         ]
         basis_price = None
         for b_sel in basis_selectors:
-            for b_elem in soup.select(b_sel):
+            for b_elem in ppd.select(b_sel):
                 b_txt = b_elem.get_text(strip=True)
                 if b_txt and re.search(r"\d", b_txt):
                     try:

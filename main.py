@@ -508,19 +508,20 @@ class PriceTrackerEngine:
         """
         Determines whether a product is a VIP priority target.
         Matches configured priority keywords (e.g. 7800x3d, 9800x3d)
-        or direct URL inclusions in tracked products list.
+        or products explicitly configured with priority: true or vip: true.
         """
         text = f"{title} {url}".lower()
         for kw in self.priority_keywords:
             if kw and kw in text:
                 return True
 
-        # Check if explicitly tracked in products list
+        # Check if explicitly configured as priority/vip in products config
         url_clean = url.split("?")[0].rstrip("/")
         for p in self.products:
-            p_url = (p.get("url") if isinstance(p, dict) else str(p)).split("?")[0].rstrip("/")
-            if p_url and p_url in url_clean:
-                return True
+            if isinstance(p, dict) and (p.get("priority") or p.get("vip")):
+                p_url = str(p.get("url", "")).split("?")[0].rstrip("/")
+                if p_url and p_url in url_clean:
+                    return True
         return False
 
     def is_qualified_discount(
