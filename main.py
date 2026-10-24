@@ -10,9 +10,10 @@ import logging
 import os
 from pathlib import Path
 import random
+import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 from urllib.parse import urlparse
 import warnings
 import urllib3
@@ -318,12 +319,28 @@ class ConsoleDashboard:
         sys.stdout.flush()
         self._last_line_len = len(text)
 
-    def countdown(self, seconds: int) -> None:
+    def countdown(
+        self,
+        seconds: int,
+        check_reload_fn: Optional[Callable[[], Optional[str]]] = None,
+    ) -> None:
         if not self.is_interactive:
+            if check_reload_fn:
+                changed = check_reload_fn()
+                if changed:
+                    sys.exit(42)
             time.sleep(seconds)
             return
 
         for remaining in range(seconds, 0, -1):
+            if check_reload_fn:
+                changed = check_reload_fn()
+                if changed:
+                    self.clear_progress()
+                    self.log_banner(
+                        f"🔄 [HOT-RELOAD] '{changed}' güncellendi! Bot otomatik yeniden başlatılıyor..."
+                    )
+                    sys.exit(42)
             self.countdown_tick(remaining)
             time.sleep(1)
         self.clear_progress()
@@ -416,6 +433,55 @@ class PriceTrackerEngine:
             logger.info(
                 f"Veritabanında kayıtlı {len(existing_products)} ürün bulundu. Normal izleme modu aktif."
             )
+
+        # Initialize file watcher for hot-reloading
+        self._init_file_watcher()
+
+    def _init_file_watcher(self) -> None:
+        """Initializes file modification timestamps for hot-reloading."""
+        self._watched_files: Dict[str, float] = {}
+        try:
+            base_dir = Path(__file__).resolve().parent
+            candidates = [
+                base_dir / "config.yaml",
+                base_dir / "requirements.txt",
+            ]
+            candidates.extend(base_dir.glob("*.py"))
+            scrapers_dir = base_dir / "scrapers"
+            if scrapers_dir.exists():
+                candidates.extend(scrapers_dir.glob("*.py"))
+
+            if hasattr(self, "config_path") and self.config_path:
+                candidates.append(Path(self.config_path).resolve())
+
+            for p in candidates:
+                if p.is_file() and not p.name.startswith(("_test_", "tmp", ".")):
+                    try:
+                        self._watched_files[str(p.resolve())] = p.stat().st_mtime
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.debug(f"File watcher initialization error: {e}")
+
+    def check_for_code_changes(self) -> Optional[str]:
+        """
+        Checks if any watched source file or config has been modified.
+        Returns the filename if modified, otherwise None.
+        """
+        if not hasattr(self, "_watched_files") or not self._watched_files:
+            return None
+
+        for path_str, last_mtime in list(self._watched_files.items()):
+            p = Path(path_str)
+            if not p.exists():
+                continue
+            try:
+                curr_mtime = p.stat().st_mtime
+                if curr_mtime - last_mtime > 0.1:
+                    return p.name
+            except Exception:
+                pass
+        return None
 
     def _get_product_count(self) -> int:
         """Returns total count of products in the database."""
@@ -1179,6 +1245,14 @@ class PriceTrackerEngine:
         cycle_count = 0
         try:
             while max_cycles is None or cycle_count < max_cycles:
+                changed_file = self.check_for_code_changes()
+                if changed_file:
+                    self.ui.clear_progress()
+                    self.ui.log_banner(
+                        f"🔄 [HOT-RELOAD] '{changed_file}' güncellendi! Bot otomatik yeniden başlatılıyor..."
+                    )
+                    sys.exit(42)
+
                 cycle_count += 1
                 self.current_cycle = cycle_count
                 try:
@@ -1210,6 +1284,13 @@ class PriceTrackerEngine:
                 for remaining in range(sleep_duration, 0, -1):
                     if stop_event.is_set():
                         break
+                    changed_file = self.check_for_code_changes()
+                    if changed_file:
+                        self.ui.clear_progress()
+                        self.ui.log_banner(
+                            f"🔄 [HOT-RELOAD] '{changed_file}' güncellendi! Bot otomatik yeniden başlatılıyor..."
+                        )
+                        sys.exit(42)
                     self.ui.countdown_tick(remaining)
                     await asyncio.sleep(1)
                 self.ui.clear_progress()
@@ -1264,6 +1345,14 @@ class PriceTrackerEngine:
 
         try:
             while max_cycles is None or cycle_count < max_cycles:
+                changed_file = self.check_for_code_changes()
+                if changed_file:
+                    self.ui.clear_progress()
+                    self.ui.log_banner(
+                        f"🔄 [HOT-RELOAD] '{changed_file}' güncellendi! Bot otomatik yeniden başlatılıyor..."
+                    )
+                    sys.exit(42)
+
                 cycle_count += 1
                 try:
                     self._load_config(self.config_path)
@@ -1292,7 +1381,7 @@ class PriceTrackerEngine:
                     break
 
                 sleep_duration = self.get_next_interval()
-                self.ui.countdown(sleep_duration)
+                self.ui.countdown(sleep_duration, check_reload_fn=self.check_for_code_changes)
 
         except KeyboardInterrupt:
             self.ui.clear_progress()
@@ -1405,6 +1494,23 @@ def main() -> None:
     setup_colored_logging(level=logging.INFO)
 
     args = parse_args(sys.argv[1:])
+
+    # Supervisor mode check: If executed directly without batch supervisor,
+    # wrap in a Python supervisor process so hot-reload works in plain terminal too.
+    is_pytest = "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST") is not None
+    is_supervised = os.environ.get("BOT_SUPERVISED") == "1"
+    if not is_supervised and not args.single_run and not is_pytest:
+        env = os.environ.copy()
+        env["BOT_SUPERVISED"] = "1"
+        while True:
+            try:
+                ret = subprocess.call([sys.executable] + sys.argv, env=env)
+                if ret == 42:
+                    continue
+                sys.exit(ret)
+            except KeyboardInterrupt:
+                sys.exit(0)
+
     engine = PriceTrackerEngine(config_path=args.config, db_path=args.db)
 
     if not engine.notifier.is_configured():

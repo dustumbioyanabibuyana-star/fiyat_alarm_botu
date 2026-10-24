@@ -1,9 +1,9 @@
 @echo off
 chcp 65001 > nul
-title Fiyat Alarm Botu - Vatan / MediaMarkt / Amazon / Teknosa / İncehesap
+title Fiyat Alarm Botu - Vatan / MediaMarkt / Amazon / Teknosa / İncehesap / İtopya
 
 echo ========================================================
-echo         FIYAT ALARM BOTU - BASLATICI
+echo         FIYAT ALARM BOTU - SUPERVISOR BASLATICI
 echo ========================================================
 echo.
 
@@ -24,15 +24,44 @@ if not exist "config.yaml" (
     echo [UYARI] config.yaml bulunamadi!
 )
 
-:: 4. Botu calistir
+:: 4. Supervisor ortam degiskeni (Python tarafindan anlasilmasi icin)
+set BOT_SUPERVISED=1
+
 echo [*] Fiyat Alarm Botu baslatiliyor...
-echo [*] Durdurmak icin bu pencerede Ctrl + C tuslarina basabilirsiniz.
+echo [*] Kod veya ayar degisikliginde otomatik yeniden baslatilacaktir (Hot-Reload).
+echo [*] Durdurmak icin pencereyi kapatabilir veya Ctrl + C tuslarina basabilirsiniz.
 echo.
 
+:loop
 python main.py %*
+set EXIT_CODE=%ERRORLEVEL%
 
+if %EXIT_CODE% equ 42 (
+    echo.
+    echo ========================================================
+    echo  [HOT-RELOAD] Kod veya yapilandirma degisikligi algilandi!
+    echo  Bot ayni pencerede hemen yeniden baslatiliyor...
+    echo ========================================================
+    echo.
+    goto loop
+)
+
+if %EXIT_CODE% equ 0 (
+    echo.
+    echo ========================================================
+    echo Bot basariyla sonlandirildi.
+    echo Pencereyi kapatmak icin herhangi bir tusa basin...
+    echo ========================================================
+    pause
+    exit /b 0
+)
+
+:: Beklenmedik hata veya cokus durumu: Pencere ASLA kapanmasin, 5 saniye sonra oto-restart etsin
 echo.
 echo ========================================================
-echo Bot calismayi tamamladi veya sonlandirildi.
+echo [UYARI] Bot beklenmedik bir sekilde sonlandi (Hata Kodu: %EXIT_CODE%).
+echo 5 saniye icinde otomatik olarak yeniden baslatilacak...
+echo (Durdurmak icin pencereyi kapatin veya Ctrl + C tuslarina basin)
 echo ========================================================
-pause
+timeout /t 5 /nobreak >nul
+goto loop

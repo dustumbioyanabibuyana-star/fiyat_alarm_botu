@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from fiyat_alarm_botu.database import Database
-from fiyat_alarm_botu.main import PriceTrackerEngine, parse_args
+from fiyat_alarm_botu.main import PriceTrackerEngine, parse_args, ConsoleDashboard
 from fiyat_alarm_botu.scrapers.base import ParsedProduct
 
 
@@ -1094,3 +1094,31 @@ class TestPeriodicDiscovery:
         engine.current_cycle = 2
         disc_item = {"url": "https://www.amazon.com.tr/s?k=rtx+5090", "category": "Ekran Kartı", "discovery": True}
         assert engine.is_target_due(disc_item) is True
+
+    def test_file_watcher_init_and_detection(self, temp_config_file, temp_db, tmp_path):
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        # Verify watcher initialized
+        assert hasattr(engine, '_watched_files')
+        assert len(engine._watched_files) > 0
+
+        # With no file changes, check_for_code_changes returns None
+        assert engine.check_for_code_changes() is None
+
+        # Simulate a file modification
+        test_file = tmp_path / 'dummy_script.py'
+        test_file.write_text('# initial content', encoding='utf-8')
+        engine._watched_files[str(test_file.resolve())] = test_file.stat().st_mtime - 5.0
+
+        # Now check_for_code_changes should detect the change
+        changed = engine.check_for_code_changes()
+        assert changed == 'dummy_script.py'
+
+    def test_countdown_hot_reload_exit(self):
+        from unittest.mock import MagicMock
+        dashboard = ConsoleDashboard()
+        dashboard.is_interactive = True
+        mock_checker = MagicMock(side_effect=[None, 'main.py'])
+
+        with pytest.raises(SystemExit) as exc_info:
+            dashboard.countdown(seconds=5, check_reload_fn=mock_checker)
+        assert exc_info.value.code == 42
