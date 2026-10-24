@@ -50,9 +50,10 @@ class Database:
                 os.makedirs(abs_dir, exist_ok=True)
 
     def _get_connection(self) -> sqlite3.Connection:
-        """Helper to get a SQLite connection with Row factory enabled."""
+        """Helper to get a SQLite connection with Row factory enabled and foreign keys enforced."""
         conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
         return conn
 
     def _recover_malformed_db(self) -> None:

@@ -357,6 +357,60 @@ class TestSubsequentCycleNotifications:
             saved = engine.db.get_product_by_url(url)
             assert saved["current_price"] == 110819.0
 
+    def test_price_drop_aborted_when_live_product_page_is_out_of_stock(self, temp_config_file, temp_db):
+        """
+        Anti-Ghost Stock Gate:
+        Category card claims price dropped and in stock,
+        but live product detail page is actually out of stock (Tükendi).
+        The bot must detect the out-of-stock condition, abort notification, and mark DB as out of stock.
+        """
+        url = "https://www.incehesap.com/apex-quantum-oem-paket-fiyati-76200/"
+        temp_db.upsert_product(
+            url=url,
+            title="Apex Quantum",
+            store="İncehesap",
+            normal_price=110819.0,
+            campaign_price=None,
+            campaign_name=None,
+            is_in_stock=True,
+            category="Hazır Sistem",
+        )
+
+        engine = PriceTrackerEngine(config_path=temp_config_file, db=temp_db)
+        engine.is_baseline_run = False
+        engine.categories = []
+
+        # Category card says 99.499 TL and in-stock
+        stale_card = ParsedProduct(
+            url=url,
+            title="Apex Quantum",
+            normal_price=99499.0,
+            is_in_stock=True,
+        )
+
+        # But live product page says OUT OF STOCK!
+        live_oos_page = ParsedProduct(
+            url=url,
+            title="Apex Quantum",
+            normal_price=99499.0,
+            is_in_stock=False,
+        )
+
+        stats = {"scanned_categories": 0, "scanned_products": 0, "price_drops": 0, "new_products": 0, "restocks": 0, "errors": 0}
+
+        with patch.object(engine.incehesap_scraper, "fetch_html", return_value="<html>mock</html>"), \
+             patch.object(engine.incehesap_scraper, "parse_product_page", return_value=live_oos_page), \
+             patch.object(engine.notifier, "send_price_drop") as mock_send_drop:
+
+            engine._process_product(stale_card, category="Hazır Sistem", stats=stats)
+
+            # Notification must NOT be sent
+            mock_send_drop.assert_not_called()
+            assert stats["price_drops"] == 0
+            # Database must reflect out-of-stock status
+            saved = engine.db.get_product_by_url(url)
+            assert saved["is_in_stock"] == 0
+
     def test_cycle_deduplication_prevents_duplicate_processing_in_same_cycle(self, temp_config_file, temp_db):
         """
         Cycle Deduplication Invariant:

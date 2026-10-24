@@ -834,14 +834,12 @@ class PriceTrackerEngine:
                                     detail_html = active_scraper.fetch_html(parsed.url)
                                     if detail_html:
                                         verified_prod = active_scraper.parse_product_page(detail_html, url=parsed.url)
-                                        if verified_prod and verified_prod.effective_price > 0:
-                                            if verified_prod.effective_price > new_price:
+                                        if verified_prod:
+                                            if not verified_prod.is_in_stock:
                                                 logger.warning(
-                                                    f"[SAHTE/GECİKMİŞ İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
-                                                    f"Kategori kartı {new_price:,.2f} TL dedi ancak canlı ürün sayfası "
-                                                    f"{verified_prod.effective_price:,.2f} TL. Bildirim iptal edildi."
+                                                    f"[STOKTA YOK / İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
+                                                    f"Kategori kartı indirim dedi ancak canlı ürün sayfası stokta yok. Bildirim iptal edildi."
                                                 )
-                                                # Update DB to the true live price to correct the stale category data
                                                 self.db.upsert_product(
                                                     url=parsed.url,
                                                     title=verified_prod.title or parsed.title,
@@ -849,14 +847,34 @@ class PriceTrackerEngine:
                                                     normal_price=verified_prod.normal_price,
                                                     campaign_price=verified_prod.campaign_price,
                                                     campaign_name=verified_prod.campaign_name,
-                                                    is_in_stock=verified_prod.is_in_stock,
+                                                    is_in_stock=False,
                                                     category=prod_category,
                                                 )
                                                 return
-                                            elif verified_prod.effective_price < new_price:
-                                                new_price = verified_prod.effective_price
-                                                saving_tl = old_price - new_price
-                                                discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
+
+                                            if verified_prod.effective_price > 0:
+                                                if verified_prod.effective_price > new_price:
+                                                    logger.warning(
+                                                        f"[SAHTE/GECİKMİŞ İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
+                                                        f"Kategori kartı {new_price:,.2f} TL dedi ancak canlı ürün sayfası "
+                                                        f"{verified_prod.effective_price:,.2f} TL. Bildirim iptal edildi."
+                                                    )
+                                                    # Update DB to the true live price to correct the stale category data
+                                                    self.db.upsert_product(
+                                                        url=parsed.url,
+                                                        title=verified_prod.title or parsed.title,
+                                                        store=store_name,
+                                                        normal_price=verified_prod.normal_price,
+                                                        campaign_price=verified_prod.campaign_price,
+                                                        campaign_name=verified_prod.campaign_name,
+                                                        is_in_stock=verified_prod.is_in_stock,
+                                                        category=prod_category,
+                                                    )
+                                                    return
+                                                elif verified_prod.effective_price < new_price:
+                                                    new_price = verified_prod.effective_price
+                                                    saving_tl = old_price - new_price
+                                                    discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
                             except Exception as e:
                                 logger.debug(f"Canlı ürün doğrulama hatası ({parsed.url}): {e}")
 
