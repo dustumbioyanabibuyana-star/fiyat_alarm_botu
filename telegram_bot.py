@@ -51,6 +51,10 @@ class TelegramBotService:
         "amazon.com.tr",
         "amazon.com",
         "incehesap.com",
+        "itopya.com",
+        "gaming.gen.tr",
+        "tebilon.com",
+        "sinerji.gen.tr",
     ]
 
     def __init__(

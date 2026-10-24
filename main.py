@@ -39,6 +39,9 @@ if __package__:
     from .scrapers.amazon import AmazonScraper
     from .scrapers.incehesap import IncehesapScraper
     from .scrapers.itopya import ItopyaScraper
+    from .scrapers.gaming_gen import GamingGenScraper
+    from .scrapers.tebilon import TebilonScraper
+    from .scrapers.sinerji import SinerjiScraper
 else:
     from database import Database
     from notifier import TelegramNotifier
@@ -50,6 +53,9 @@ else:
     from scrapers.amazon import AmazonScraper
     from scrapers.incehesap import IncehesapScraper
     from scrapers.itopya import ItopyaScraper
+    from scrapers.gaming_gen import GamingGenScraper
+    from scrapers.tebilon import TebilonScraper
+    from scrapers.sinerji import SinerjiScraper
 
 logger = logging.getLogger("fiyat_alarm_botu.main")
 
@@ -382,6 +388,9 @@ class PriceTrackerEngine:
         self.amazon_scraper = AmazonScraper()
         self.incehesap_scraper = IncehesapScraper()
         self.itopya_scraper = ItopyaScraper()
+        self.gaming_gen_scraper = GamingGenScraper()
+        self.tebilon_scraper = TebilonScraper()
+        self.sinerji_scraper = SinerjiScraper()
 
         # Notifier initialization
         if notifier is not None:
@@ -505,6 +514,12 @@ class PriceTrackerEngine:
             return self.incehesap_scraper
         if "itopya.com" in url_lower:
             return self.itopya_scraper
+        if "gaming.gen.tr" in url_lower:
+            return self.gaming_gen_scraper
+        if "tebilon.com" in url_lower:
+            return self.tebilon_scraper
+        if "sinerji.gen.tr" in url_lower:
+            return self.sinerji_scraper
         return self.vatan_scraper
 
     def _load_config(self, config_path: str) -> None:
@@ -982,6 +997,12 @@ class PriceTrackerEngine:
             return "İncehesap"
         if "itopya" in u:
             return "İtopya"
+        if "gaming.gen.tr" in u:
+            return "Gaming.gen.tr"
+        if "tebilon" in u:
+            return "Tebilon"
+        if "sinerji" in u:
+            return "Sinerji"
         return "Vatan"
 
     def is_target_due(self, item: Any) -> bool:
@@ -1180,6 +1201,12 @@ class PriceTrackerEngine:
             if "vatan" in d:
                 return 4
             if "mediamarkt" in d:
+                return 3
+            if "gaming.gen.tr" in d:
+                return 3
+            if "tebilon" in d:
+                return 3
+            if "sinerji" in d:
                 return 3
             return max_concurrency_per_domain
 
