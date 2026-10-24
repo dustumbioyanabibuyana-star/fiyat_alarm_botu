@@ -16,15 +16,29 @@ warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWar
 
 def is_accessory_for_category(title: str, category: str) -> bool:
     """
-    Checks if a product is an accessory, whole system, or laptop rather than the primary component of that category.
-    Prevents power cables, brackets, thermal paste, risers, laptops, and prebuilts
-    from polluting GPU, CPU, and RAM categories and triggering false-positive alerts.
+    Checks if a product is an accessory, whole system, laptop, furniture, or unrelated item
+    rather than the primary component or intended system of that category.
+    Prevents power cables, brackets, thermal paste, risers, chairs, apparel, and misclassified
+    items from polluting database and triggering false-positive alerts.
     """
     if not title:
         return False
 
     t_lower = title.lower()
     cat_lower = category.lower() if category else ""
+
+    # Universal non-hardware / furniture / lifestyle exclusions
+    # These must NEVER pollute any hardware category (Hazır Sistem, GPU, CPU, RAM, Monitör)
+    universal_junk_keywords = [
+        "koltuk", "chair", "oyuncu koltuğu", "gaming chair", "çalışma koltuğu",
+        "oyuncu masası", "gaming desk", "sehpa", "tişört", "t-shirt", "sweatshirt",
+        "bardak", "termos", "kupa", "anahtarlık", "figür", "peluş", "bileklik",
+        "sırt çantası", "laptop çantası", "mousepad", "mouse pad",
+        "kulaklık standı", "kablo tutucu", "bilek desteği", "temizlik kiti"
+    ]
+    for kw in universal_junk_keywords:
+        if re.search(r"(?:^|[^\w])" + re.escape(kw) + r"(?:[^\w]|$)", t_lower):
+            return True
 
     # Prebuilt systems / OEM bundles are genuine systems when the category itself is a system category
     if any(s in cat_lower for s in ["hazır sistem", "sistem", "oem"]):
@@ -37,7 +51,7 @@ def is_accessory_for_category(title: str, category: str) -> bool:
             "destek aparatı", "stand", "holder", "brace", "termal macun", "thermal paste",
             "thermal pad", "su bloğu", "water block", "backplate", "arka plaka", "fan hub",
             "gamepad", "joystick", "oyun kolu", "kılıf", "çanta", "güç kaynağı", "power supply",
-            "psu", "tişört", "t-shirt", "vida seti", "dönüştürücü",
+            "psu", "vida seti", "dönüştürücü",
             "laptop", "dizüstü", "notebook", "taşınabilir bilgisayar", "oyun bilgisayarı",
             "hazır sistem", "masaüstü bilgisayar", "gaming pc", "oyuncu bilgisayarı",
             "semruk", "tulpar", "abra", "nitro 16", "legion", "excalibur", "omen", "victus"
