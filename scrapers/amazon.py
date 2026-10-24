@@ -181,8 +181,21 @@ class AmazonScraper(BaseScraper):
 
         soup = BeautifulSoup(html, "html.parser")
 
-        # Scope exclusively to the main product detail container (#ppd)
-        ppd = soup.find(id="ppd") or soup.find(id="dp") or soup
+        # Decompose bundles (Frequently Bought Together), carousels, and sponsored comparisons
+        # to prevent accessory bundles (e.g. GPU + RAM/paste) from bleeding discounted bundle prices
+        for unwanted in soup.select(
+            "#fbt, #sims-fbt, [data-price-totals], #sims-productBundle_feature_div_0, "
+            "#similarities_feature_div, #purchase-sims-feature, #desktop-dp-sims_purchase-similarities-sims-feature, "
+            "#bundle-components, ._p13n-desktop-sims-fbt_fbt-desktop_price-section__1Wo6p, "
+            "#p13n-m-desktop-sims-fbt, #HLCXComparisonTable_feature_div, #sp_detail, #sp_detail2"
+        ):
+            try:
+                unwanted.decompose()
+            except Exception:
+                pass
+
+        # Scope exclusively to the main product detail container (#ppd or #centerCol)
+        ppd = soup.find(id="ppd") or soup.find(id="centerCol") or soup.find(id="dp") or soup
 
         # 1. Product Title
         title_el = ppd.find(id="productTitle") or soup.find(id="productTitle")
@@ -226,17 +239,18 @@ class AmazonScraper(BaseScraper):
 
         # 3. Price extraction (ONLY within ppd)
         price_selectors = [
-            "#corePrice_feature_div span.a-price",
-            "#desktop_buybox span.a-price",
-            "#buybox span.a-price",
-            "span.apex-pricetopay-value",
-            "#corePriceDisplay_desktop_feature_div span.a-price",
-            "#corePrice_desktop span.a-price",
-            "span.priceToPay",
-            "span.apexPriceToPay",
-            "span.a-price.aok-align-center",
+            "#corePrice_feature_div span.a-price:not(.a-text-price)",
+            "#corePriceDisplay_desktop_feature_div span.a-price:not(.a-text-price)",
+            "#apex_offerDisplay_desktop span.a-price:not(.a-text-price)",
+            "#desktop_buybox span.a-price:not(.a-text-price)",
+            "#buybox span.a-price:not(.a-text-price)",
+            "span.priceToPay:not(.a-text-price)",
+            "span.apex-pricetopay-value:not(.a-text-price)",
             "#tp_price_block_total_price_ww",
-            "span.a-price",
+            "#corePrice_desktop span.a-price:not(.a-text-price)",
+            "span.apexPriceToPay",
+            "span.a-price.aok-align-center:not(.a-text-price)",
+            "span.a-price:not(.a-text-price)",
         ]
         current_price = None
         for sel in price_selectors:
@@ -356,7 +370,7 @@ class AmazonScraper(BaseScraper):
             clean_url = self.canonicalize_url(raw_url)
 
             # Price
-            price_el = card.select_one("span.a-price span.a-offscreen")
+            price_el = card.select_one("span.a-price:not(.a-text-price) span.a-offscreen") or card.select_one("span.a-price span.a-offscreen")
             price = None
             if price_el and price_el.get_text(strip=True):
                 try:
