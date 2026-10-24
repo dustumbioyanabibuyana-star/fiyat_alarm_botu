@@ -7,33 +7,107 @@ echo         FIYAT ALARM BOTU - SUPERVISOR BASLATICI
 echo ========================================================
 echo.
 
-:: 1. Python kurulum kontrolu
+:: 1. Calisma dizinini bu bat dosyasinin bulundugu klasor yap
+cd /d "%~dp0"
+
+:: 2. Python yorumlayicisini otomatik bul (PATH, py launcher veya yerel dizinler)
+set "PY_CMD="
+
+if exist ".venv\Scripts\python.exe" (
+    set "PY_CMD=.venv\Scripts\python.exe"
+    goto python_found
+)
+
 where python >nul 2>nul
-if %errorlevel% neq 0 (
-    echo [HATA] Python bulunamadi! Lutfen Python yukleyin ve sistem PATH'ine ekleyin.
+if %errorlevel% equ 0 (
+    set "PY_CMD=python"
+    goto python_found
+)
+
+where py >nul 2>nul
+if %errorlevel% equ 0 (
+    set "PY_CMD=py -3"
+    goto python_found
+)
+
+for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
+    if exist "%%D\python.exe" (
+        set "PY_CMD=%%D\python.exe"
+        goto python_found
+    )
+)
+
+for /d %%D in ("%ProgramFiles%\Python3*") do (
+    if exist "%%D\python.exe" (
+        set "PY_CMD=%%D\python.exe"
+        goto python_found
+    )
+)
+
+for /d %%D in ("%ProgramFiles(x86)%\Python3*") do (
+    if exist "%%D\python.exe" (
+        set "PY_CMD=%%D\python.exe"
+        goto python_found
+    )
+)
+
+:python_found
+if not defined PY_CMD (
+    echo [HATA] Bu bilgisayarda Python yuklu bulunamadi!
+    echo.
+    echo Lutfen https://www.python.org/downloads/ adresinden Python'i indirin ve kurun.
+    echo ONEMLI: Kurulum ekraninda "Add python.exe to PATH" secenegini mutlaka ISARETLEYIN!
     echo.
     pause
     exit /b 1
 )
 
-:: 2. Calisma dizinini bu bat dosyasinin bulundugu klasor yap
-cd /d "%~dp0"
-
 :: 3. Yapilandirma dosyasi kontrolu
 if not exist "config.yaml" (
-    echo [UYARI] config.yaml bulunamadi!
+    if exist "config.example.yaml" (
+        echo [*] config.yaml bulunamadi, config.example.yaml sablonundan olusturuluyor...
+        copy /y "config.example.yaml" "config.yaml" >nul
+    ) else (
+        echo [UYARI] config.yaml bulunamadi!
+    )
 )
 
-:: 4. Supervisor ortam degiskeni (Python tarafindan anlasilmasi icin)
+:: 4. Otomatik Bagimlilik Kontrolu (Ofis bilgisayarinda ilk calistirmada eksik paketleri yukler)
+"%PY_CMD%" -c "import yaml, requests, bs4, colorama, curl_cffi, matplotlib" >nul 2>nul
+if %errorlevel% neq 0 (
+    echo.
+    echo ========================================================
+    echo [*] Gerekli Python kutuphaneleri eksik tespit edildi.
+    echo [*] Paketler otomatik kuruluyor (Bu islem sadece ilk seferde bir defa yapilir)...
+    echo ========================================================
+    echo.
+    "%PY_CMD%" -m pip install -r requirements.txt
+    if %errorlevel% neq 0 (
+        echo.
+        echo [UYARI] Genel yukleme basarisiz oldu veya yetki yetmedi.
+        echo [*] Yerel sanal ortam (.venv) olusturularak yukleniyor...
+        "%PY_CMD%" -m venv .venv
+        if exist ".venv\Scripts\python.exe" (
+            set "PY_CMD=.venv\Scripts\python.exe"
+            "%PY_CMD%" -m pip install --upgrade pip
+            "%PY_CMD%" -m pip install -r requirements.txt
+        )
+    )
+    echo [*] Kutuphaneler basariyla hazirlandi!
+    echo.
+)
+
+:: 5. Supervisor ortam degiskeni
 set BOT_SUPERVISED=1
 
+echo [*] Python Yorumlayicisi: %PY_CMD%
 echo [*] Fiyat Alarm Botu baslatiliyor...
 echo [*] Kod veya ayar degisikliginde otomatik yeniden baslatilacaktir (Hot-Reload).
 echo [*] Durdurmak icin pencereyi kapatabilir veya Ctrl + C tuslarina basabilirsiniz.
 echo.
 
 :loop
-python main.py %*
+"%PY_CMD%" main.py %*
 set EXIT_CODE=%ERRORLEVEL%
 
 if %EXIT_CODE% equ 42 (
@@ -56,7 +130,6 @@ if %EXIT_CODE% equ 0 (
     exit /b 0
 )
 
-:: Beklenmedik hata veya cokus durumu: Pencere ASLA kapanmasin, 5 saniye sonra oto-restart etsin
 echo.
 echo ========================================================
 echo [UYARI] Bot beklenmedik bir sekilde sonlandi (Hata Kodu: %EXIT_CODE%).
