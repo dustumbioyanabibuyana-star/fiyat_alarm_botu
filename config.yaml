@@ -6,9 +6,9 @@ telegram:
   chat_id: "7013873889"   # Bildirimlerin gönderileceği Telegram sohbet ID'si
 
 settings:
-  interval_seconds: 180       # Döngüler arası temel bekleme süresi (saniye, 3 dakika)
-  interval_jitter_range: 30
-  discovery_cycle_interval: 4   # Genel arama ve keşif sorgularının periyodu (4 döngüde bir ~12-15 dk yeni ürün arar)   # Dinamik bekleme sapması: ±30 saniye rastgele varyasyon (Döngüler 150-210 sn arası rastgele bekler, bot algılanmasını sıfırlar)
+  interval_seconds: 75       # Döngüler arası temel bekleme süresi (75 saniye)
+  interval_jitter_range: 15   # Dinamik bekleme sapması: ±15 saniye (Döngüler 60-90 sn arası rastgele bekler, bot algılanmasını sıfırlar)
+  discovery_cycle_interval: 4   # Genel arama ve keşif sorgularının periyodu (4 döngüde bir yeni ürün arar)
   min_discount_tl: 1000       # Minimum bildirim tetikleme indirim tutarı (TL - Öneri B)
   min_discount_percent: 5.0   # Minimum bildirim tetikleme indirim oranı (% - Öneri B)
   notify_on_new_product: false # Yeni eklenen normal fiyatlı ürünlerde Telegram bildirimi gönderme (sessizce taban fiyat kaydet)
@@ -195,6 +195,26 @@ categories:
   - url: "https://www.vatanbilgisayar.com/apple/notebook/?page=2"
     category: "Apple Notebook"
 
+  # İncehesap - Oyuncu Monitörleri (Sayfa 1-9)
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/"
+    category: "Oyuncu Monitörü"
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-2/"
+    category: "Oyuncu Monitörü"
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-3/"
+    category: "Oyuncu Monitörü"
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-4/"
+    category: "Oyuncu Monitörü"
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-5/"
+    category: "Oyuncu Monitörü"
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-6/"
+    category: "Oyuncu Monitörü"
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-7/"
+    category: "Oyuncu Monitörü"
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-8/"
+    category: "Oyuncu Monitörü"
+  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-9/"
+    category: "Oyuncu Monitörü"
+
   # İncehesap - Ekran Kartları
   - url: "https://www.incehesap.com/ekran-karti-fiyatlari/ozellik-96420,96566,96569,96572,99594,99801/"
     category: "Ekran Kartı"
@@ -304,26 +324,6 @@ categories:
     category: "Hazır Sistem"
   - url: "https://www.incehesap.com/oem-paket-fiyatlari/sayfa-23/"
     category: "Hazır Sistem"
-
-  # İncehesap - Oyuncu Monitörleri (Sayfa 1-9)
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-2/"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-3/"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-4/"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-5/"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-6/"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-7/"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-8/"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.incehesap.com/gaming-monitor-fiyatlari/ozellik-46287,46288,47574,48595,49568,54157/sayfa-9/"
-    category: "Oyuncu Monitörü"
 
   # İtopya
   - url: "https://www.itopya.com/oem-paketler"
