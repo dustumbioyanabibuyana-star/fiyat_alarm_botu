@@ -9,6 +9,11 @@ discord:
   webhook_url: "" # Discord Webhook URL
   enabled: false  # Discord bildirimleri
 
+web_dashboard:
+  enabled: false  # Yerel FastAPI web paneli (127.0.0.1:8080)
+  host: "127.0.0.1"
+  port: 8080
+
 settings:
   interval_seconds: 75       # Döngüler arası temel bekleme süresi (75 saniye)
   interval_jitter_range: 15   # Dinamik bekleme sapması: ±15 saniye (Döngüler 60-90 sn arası rastgele bekler, bot algılanmasını sıfırlar)

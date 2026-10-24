@@ -409,6 +409,23 @@ class PriceTrackerEngine:
             enabled=getattr(self, "discord_enabled", False),
         )
 
+        # Web Dashboard Background Service
+        self.dashboard_thread = None
+        if getattr(self, "dashboard_enabled", False):
+            try:
+                if __package__:
+                    from .web_dashboard import start_dashboard_background
+                else:
+                    from web_dashboard import start_dashboard_background
+                self.dashboard_thread = start_dashboard_background(
+                    db=self.db,
+                    engine=self,
+                    host=self.dashboard_host,
+                    port=self.dashboard_port,
+                )
+            except Exception as e:
+                logger.debug(f"Web paneli başlatılamadı: {e}")
+
         # Telegram interactive service (Phase 2 Two-Way Bot)
         self.telegram_bot = TelegramBotService(
             notifier=self.notifier,
@@ -568,6 +585,12 @@ class PriceTrackerEngine:
         discord_cfg = config_data.get("discord") or {}
         self.discord_webhook_url = str(discord_cfg.get("webhook_url") or "")
         self.discord_enabled = bool(discord_cfg.get("enabled", False))
+
+        # Web dashboard settings
+        dash_cfg = config_data.get("web_dashboard") or {}
+        self.dashboard_enabled = bool(dash_cfg.get("enabled", False))
+        self.dashboard_host = str(dash_cfg.get("host") or "127.0.0.1")
+        self.dashboard_port = int(dash_cfg.get("port") or 8080)
 
         # General engine settings
         settings = config_data.get("settings") or {}
