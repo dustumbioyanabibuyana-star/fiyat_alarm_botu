@@ -143,11 +143,15 @@ class VatanScraper(BaseScraper):
 
     def _extract_campaign_details(self, card: Tag) -> tuple[Optional[float], Optional[str]]:
         """Extracts campaign price and campaign name from a product card or section."""
-        camp_container = card.select_one(".price-basket-camp, .productList-camp")
+        camp_container = card.select_one(
+            ".price-basket-camp, .productList-camp, .product-detail-discount, .basket-discount-top"
+        )
         if not camp_container:
             return None, None
 
-        sepet_price_elem = camp_container.select_one(".price-basket-camp__sepet, .product-list__price--basket")
+        sepet_price_elem = camp_container.select_one(
+            ".price-basket-camp__sepet, .product-list__price--basket, #priceSpecial, .priceSpecial"
+        )
         if not sepet_price_elem:
             return None, None
 
@@ -172,6 +176,17 @@ class VatanScraper(BaseScraper):
                     parts.append(stripped)
             if parts:
                 campaign_name = " ".join(parts)
+
+        if not campaign_name:
+            p_elem = camp_container.select_one(".normalDiscount p, p")
+            if p_elem:
+                import copy
+                p_copy = copy.copy(p_elem)
+                for s in p_copy.select("#priceSpecial, .priceSpecial, span"):
+                    s.decompose()
+                name_text = " ".join(p_copy.get_text().split())
+                if name_text:
+                    campaign_name = name_text
 
         if not campaign_name:
             discount_type = camp_container.select_one(".discount-type")

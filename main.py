@@ -558,6 +558,7 @@ class PriceTrackerEngine:
         self.target_alerts = config_data.get("target_alerts") or []
         self._alerted_targets = set()
         self._cycle_seen_prices: Dict[str, float] = {}
+        self._stale_card_cache: Dict[str, float] = {}
 
         # VIP Priority Keywords (Ryzen 7800X3D, 9800X3D, etc. - instant alert on any price drop)
         raw_priority = config_data.get("priority_keywords")
@@ -830,6 +831,10 @@ class PriceTrackerEngine:
                         # Before firing an alert, verify against the live product page to ensure
                         # the category card wasn't serving a stale cache or price inversion.
                         if not self.is_baseline_run and not is_detail_page:
+                            # Skip repeated detail verification if this exact card price was already checked and rejected
+                            if hasattr(self, "_stale_card_cache") and self._stale_card_cache.get(parsed.url) == new_price:
+                                return
+
                             try:
                                 active_scraper = self.get_scraper_for_url(parsed.url)
                                 if hasattr(active_scraper, "parse_product_page"):
@@ -838,6 +843,8 @@ class PriceTrackerEngine:
                                         verified_prod = active_scraper.parse_product_page(detail_html, url=parsed.url)
                                         if verified_prod:
                                             if not verified_prod.is_in_stock:
+                                                if hasattr(self, "_stale_card_cache"):
+                                                    self._stale_card_cache[parsed.url] = new_price
                                                 logger.warning(
                                                     f"[STOKTA YOK / İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
                                                     f"Kategori kartı indirim dedi ancak canlı ürün sayfası stokta yok. Bildirim iptal edildi."
@@ -856,6 +863,8 @@ class PriceTrackerEngine:
 
                                             if verified_prod.effective_price > 0:
                                                 if verified_prod.effective_price > new_price:
+                                                    if hasattr(self, "_stale_card_cache"):
+                                                        self._stale_card_cache[parsed.url] = new_price
                                                     logger.warning(
                                                         f"[SAHTE/GECİKMİŞ İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
                                                         f"Kategori kartı {new_price:,.2f} TL dedi ancak canlı ürün sayfası "
