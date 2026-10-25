@@ -1214,8 +1214,8 @@ class PriceTrackerEngine:
                         is_detail_page=True,
                     )
             except Exception as e:
-                if "bakım" in str(e).lower() or "403" in str(e).lower() or "503" in str(e).lower():
-                    self.ui.log_warning(f"[{store_label}] Ürün sayfası geçici koruma/503 modunda olduğu için atlandı: {category_name or url}")
+                if any(k in str(e).lower() for k in ["bakım", "403", "503", "koruma", "cloudflare", "captcha"]):
+                    self.ui.log_warning(f"[{store_label}] Ürün sayfası geçici koruma/CAPTCHA modunda olduğu için atlandı: {category_name or url}")
                 else:
                     self.ui.log_error(f"[{store_label}] Ürün sayfası taranırken hata oluştu ({url}): {e}")
                 stats["errors"] += 1
@@ -1287,7 +1287,7 @@ class PriceTrackerEngine:
 
         def _get_domain_limit(d: str) -> int:
             if "amazon" in d:
-                return 3
+                return 1
             if "incehesap" in d:
                 return 6
             if "vatan" in d:

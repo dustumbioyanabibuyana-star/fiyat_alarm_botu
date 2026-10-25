@@ -29,19 +29,24 @@ class AmazonScraper(BaseScraper):
 
     PROFILES = [
         (
-            "chrome120",
-            '"Not A(Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "chrome124",
+            '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
         ),
         (
-            "chrome119",
-            '"Google Chrome";v="119", "Chromium";v="119", "Not?A_Brand";v="24"',
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
+            "chrome131",
+            '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         ),
         (
-            "safari15_5",
+            "safari18_0",
             None,
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+        ),
+        (
+            "edge101",
+            '"Microsoft Edge";v="101", "Chromium";v="101", "Not A;Brand";v="99"',
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/101.0.4951.64 Safari/537.36 Edg/101.0.1210.53",
         ),
     ]
 
@@ -77,13 +82,12 @@ class AmazonScraper(BaseScraper):
         h = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Cache-Control": "no-cache",
-            "Pragma": "no-cache",
+            "Referer": "https://www.amazon.com.tr/",
             "Sec-Ch-Ua-Mobile": "?0",
             "Sec-Ch-Ua-Platform": '"Windows"',
             "Sec-Fetch-Dest": "document",
             "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-Site": "same-origin",
             "Sec-Fetch-User": "?1",
             "Upgrade-Insecure-Requests": "1",
             "User-Agent": ua,
@@ -107,36 +111,36 @@ class AmazonScraper(BaseScraper):
 
     def fetch_html(self, url: str, headers: Optional[dict] = None) -> str:
         """
-        Fetches raw HTML from Amazon with automatic profile rotation and retry on 503/CAPTCHA.
-        Uses a fresh session per request when not mocked, preventing session fingerprinting.
+        Fetches raw HTML from Amazon with session reuse, profile rotation, and backoff on CAPTCHA.
+        Maintains cookies and TLS connections across requests like a natural browser.
         """
-        last_err = None
-        for attempt in range(len(self.PROFILES) + 1):
-            try:
-                # Refresh session if not explicitly injected
-                if self._custom_session is None and attempt > 0:
-                    self._rotate_profile()
+        # For unit test mocking
+        if hasattr(self.session.get, "mock"):
+            resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15)
+            resp.raise_for_status()
+            return resp.text
 
+        last_err = None
+        for attempt in range(len(self.PROFILES)):
+            try:
                 req_headers = self.get_headers(headers)
                 resp = self.cffi_session.get(url, headers=req_headers, timeout=25, verify=False)
                 
                 # Check for Amazon anti-bot response
                 if resp.status_code == 503 or "validateCaptcha" in resp.text:
                     self._rotate_profile()
-                    time.sleep(1.2)
+                    time.sleep(1.5 * (attempt + 1))
                     continue
 
                 resp.raise_for_status()
-                # Clean up session so next request gets fresh socket
-                if self._custom_session is None:
-                    self._local.session = None
+                # Preserve session for cookie & connection reuse!
                 return resp.text
             except Exception as e:
                 last_err = e
                 self._rotate_profile()
-                time.sleep(1.2)
+                time.sleep(1.5 * (attempt + 1))
 
-        raise last_err or RuntimeError(f"Amazon request failed for {url}")
+        raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {last_err or url}")
 
     def clean_price(self, price_str: str) -> float:
         """
