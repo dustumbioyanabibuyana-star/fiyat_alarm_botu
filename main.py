@@ -854,7 +854,7 @@ class PriceTrackerEngine:
                     if detail_html:
                         verified_prod = active_scraper.parse_product_page(detail_html, url=parsed.url)
             except Exception as e:
-                logger.warning(
+                logger.debug(
                     f"[DOĞRULANAMADI / BİLDİRİM İPTAL EDİLDİ] {parsed.title}: "
                     f"Canlı ürün sayfası doğrulanamadı ({e}). Hatalı alarmı önlemek için bildirim iptal edildi."
                 )
@@ -863,7 +863,7 @@ class PriceTrackerEngine:
                 return
 
             if not verified_prod:
-                logger.warning(
+                logger.debug(
                     f"[DOĞRULANAMADI / BİLDİRİM İPTAL EDİLDİ] {parsed.title}: "
                     f"Canlı ürün detay sayfası doğrulanamadı. Hatalı alarmı önlemek için bildirim iptal edildi."
                 )
@@ -875,7 +875,7 @@ class PriceTrackerEngine:
             if not verified_prod.is_in_stock:
                 if hasattr(self, "_stale_card_cache"):
                     self._stale_card_cache[parsed.url] = parsed.effective_price
-                logger.warning(
+                logger.debug(
                     f"[STOKTA YOK / İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
                     f"Kategori kartı indirim dedi ancak canlı ürün sayfası stokta yok. Bildirim iptal edildi."
                 )
@@ -897,7 +897,7 @@ class PriceTrackerEngine:
             if verified_prod.effective_price > parsed.effective_price:
                 if hasattr(self, "_stale_card_cache"):
                     self._stale_card_cache[parsed.url] = parsed.effective_price
-                logger.warning(
+                logger.debug(
                     f"[SAHTE/GECİKMİŞ İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
                     f"Kategori kartı {parsed.effective_price:,.2f} TL dedi ancak canlı ürün sayfası "
                     f"{verified_prod.effective_price:,.2f} TL. Bildirim iptal edildi."

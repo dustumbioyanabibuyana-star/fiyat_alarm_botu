@@ -361,7 +361,7 @@ class HepsiburadaScraper(BaseScraper):
                         if price_val > 0:
                             # Spec-aware anomaly safeguard for monitors
                             if ("monitör" in full_title.lower() or "monitor" in full_title.lower()) and self.is_marketplace_anomaly_monitor(full_title, price_val):
-                                logger.warning(f"[Pazar Yeri Anomalisi] Monitör sahte/placeholder fiyat elendi: {price_val} TL - {full_title}")
+                                logger.debug(f"[Pazar Yeri Anomalisi] Monitör sahte/placeholder fiyat elendi: {price_val} TL - {full_title}")
                                 return None
 
                             merchant_name = (
