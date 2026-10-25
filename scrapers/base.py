@@ -61,11 +61,15 @@ def is_accessory_for_category(title: str, category: str) -> bool:
                 return True
 
     if "ram" in cat_lower or "bellek" in cat_lower:
+        is_genuine_ram_kit = bool(re.search(r"\b\d+\s*gb\b", t_lower) and ("ddr" in t_lower or "mhz" in t_lower or "cl" in t_lower))
         ram_exclude = [
-            "laptop", "notebook", "dizüstü", "anakart", "motherboard",
-            "kasa", "kablo", "soğutucu", "cooler", "mini pc", "adaptör",
+            "laptop", "notebook", "dizüstü", "sodimm", "so-dimm", "anakart", "motherboard",
+            "kasa", "kablo", "işlemci soğutucu", "sıvı soğutucu", "cpu cooler", "mini pc", "adaptör",
             "gamepad", "oyun kolu"
         ]
+        if not is_genuine_ram_kit:
+            ram_exclude.extend(["soğutucu", "cooler", "heatsink", "ram soğutucu"])
+
         for kw in ram_exclude:
             if re.search(r"(?:^|[^\w])" + re.escape(kw) + r"(?:[^\w]|$)", t_lower):
                 return True
