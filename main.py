@@ -744,10 +744,26 @@ class PriceTrackerEngine:
         saving_tl = old_price - new_price
         discount_pct = (saving_tl / old_price * 100.0)
 
+        # 0. Explicit min_drop_tl override from products config (e.g. 1 TL bile indirim uyarısı)
+        url_clean = url.split("?")[0].rstrip("/")
+        for p in self.products:
+            if isinstance(p, dict) and "min_drop_tl" in p:
+                p_url = str(p.get("url", "")).split("?")[0].rstrip("/")
+                if p_url and p_url in url_clean:
+                    if saving_tl >= float(p["min_drop_tl"]):
+                        return (True, True)
+                    return (False, True)
+
         is_vip = self.is_priority_product(title, url)
 
         # 1. VIP Fast-Track
         if is_vip:
+            # Standalone pure CPUs (7800X3D, 9800X3D) notify on ANY drop >= 1 TL
+            if any(c in title.lower() for c in ["7800x3d", "9800x3d"]) and is_pure_cpu(title):
+                if saving_tl >= 1.0:
+                    return (True, True)
+                return (False, True)
+
             if saving_tl >= 50.0 and discount_pct >= 0.5:
                 return (True, True)
             return (False, True)

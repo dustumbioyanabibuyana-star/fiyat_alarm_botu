@@ -554,3 +554,13 @@ products:
     notify_restock: true # Sadece bu ürün stoğa girdiğinde bildirim gönder
 
 
+
+  # Hepsiburada - Özel Takip (1 TL Bile İndirim Olsa Bildir)
+  - url: "https://www.hepsiburada.com/amd-ryzen-7-9800x3d-4-7-ghz-96-mb-cache-am5-islemci-pm-HBC00007GWW1Y"
+    category: "İşlemci"
+    vip: true
+    min_drop_tl: 1.0
+  - url: "https://www.hepsiburada.com/amd-ryzen-7-7800x3d-4-2-ghz-96-mb-cache-am5-islemci-pm-HBC000054T5U1"
+    category: "İşlemci"
+    vip: true
+    min_drop_tl: 1.0
