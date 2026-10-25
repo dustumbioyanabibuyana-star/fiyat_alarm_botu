@@ -364,6 +364,17 @@ class HepsiburadaScraper(BaseScraper):
                                 logger.warning(f"[Pazar Yeri Anomalisi] Monitör sahte/placeholder fiyat elendi: {price_val} TL - {full_title}")
                                 return None
 
+                            merchant_name = (
+                                prod.get("merchantName")
+                                or prod.get("merchant", {}).get("name")
+                                or prod.get("defaultMerchant", {}).get("name")
+                            )
+                            if not merchant_name:
+                                m_el = soup.select_one("a[href*='/magaza/'], [data-test-id='merchant-name'], [class*='merchantName']")
+                                if m_el:
+                                    merchant_name = m_el.get_text(strip=True)
+                            seller = merchant_name.strip() if merchant_name else None
+
                             return ParsedProduct(
                                 url=url,
                                 title=full_title,
@@ -371,6 +382,7 @@ class HepsiburadaScraper(BaseScraper):
                                 campaign_price=None,
                                 campaign_name=None,
                                 is_in_stock=is_stock,
+                                seller=seller,
                             )
                 except Exception as e:
                     logger.debug(f"Hepsiburada JSON parse error: {e}")

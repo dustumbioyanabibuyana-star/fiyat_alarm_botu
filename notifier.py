@@ -75,6 +75,22 @@ class TelegramNotifier:
             formatted = f"{val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
             return f"{formatted} TL"
 
+    def _format_seller_badge(self, store: str, seller: str) -> str:
+        """Returns clean formatted HTML badge for retail vs marketplace seller."""
+        if not seller:
+            return ""
+        st_lower = store.lower()
+        se_lower = seller.lower()
+        if "hepsiburada" in st_lower:
+            if se_lower == "hepsiburada":
+                return "\n🏪 <b>Satıcı:</b> Hepsiburada (Resmi Satıcı) ✅"
+            return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+        if "amazon" in st_lower:
+            if "amazon" in se_lower:
+                return "\n🏪 <b>Satıcı:</b> Amazon (Resmi Satıcı) ✅"
+            return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+        return f"\n🏪 <b>Satıcı:</b> {html.escape(seller)}"
+
     def _extract_product_info(self, product: Any) -> Dict[str, Any]:
         """Extracts and normalizes product attributes from a dict or dataclass object."""
         if isinstance(product, dict):
@@ -84,6 +100,7 @@ class TelegramNotifier:
             category = product.get("category", "")
             campaign_name = product.get("campaign_name")
             current_price = product.get("current_price") or product.get("normal_price", 0.0)
+            seller = product.get("seller")
         else:
             title = getattr(product, "title", "")
             url = getattr(product, "url", "")
@@ -91,6 +108,7 @@ class TelegramNotifier:
             category = getattr(product, "category", "")
             campaign_name = getattr(product, "campaign_name", None)
             current_price = getattr(product, "effective_price", getattr(product, "normal_price", 0.0))
+            seller = getattr(product, "seller", None)
 
         return {
             "title": str(title),
@@ -99,6 +117,7 @@ class TelegramNotifier:
             "category": str(category) if category else "",
             "campaign_name": campaign_name,
             "current_price": float(current_price) if current_price is not None else 0.0,
+            "seller": str(seller).strip() if seller else "",
         }
 
     def send_message(
@@ -318,7 +337,26 @@ class TelegramNotifier:
 
         header_prefix = ("\n".join(header_lines) + "\n\n") if header_lines else ""
         product_line = f'📦 <b>(%{discount_pct:.1f})</b> <a href="{url}"><b>{title_escaped}</b></a>'
-        store_line = f"🏪 <b>{store}</b>{category_str}{badge_str}"
+
+        seller = info.get("seller") or ""
+        seller_line = ""
+        if seller:
+            st_lower = store.lower()
+            se_lower = seller.lower()
+            if "hepsiburada" in st_lower:
+                if se_lower == "hepsiburada":
+                    seller_line = "\n🏪 <b>Satıcı:</b> Hepsiburada (Resmi Satıcı) ✅"
+                else:
+                    seller_line = f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+            elif "amazon" in st_lower:
+                if "amazon" in se_lower:
+                    seller_line = "\n🏪 <b>Satıcı:</b> Amazon (Resmi Satıcı) ✅"
+                else:
+                    seller_line = f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+            else:
+                seller_line = f"\n🏪 <b>Satıcı:</b> {html.escape(seller)}"
+
+        store_line = f"🏪 <b>{store}</b>{category_str}{badge_str}{seller_line}"
 
         message = (
             f"{header_prefix}"
@@ -419,11 +457,12 @@ class TelegramNotifier:
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
+        seller_badge = self._format_seller_badge(info["store"], info.get("seller", ""))
 
         message = (
             "🆕 <b>YENİ ÜRÜN KEŞFEDİLDİ!</b>\n\n"
             f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
-            f"🏪 <b>{store}</b>{category_str}\n\n"
+            f"🏪 <b>{store}</b>{category_str}{seller_badge}\n\n"
             f"💳 <b>Fiyat: {self.format_price(info['current_price'])}</b>"
         )
 
@@ -441,11 +480,12 @@ class TelegramNotifier:
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
+        seller_badge = self._format_seller_badge(info["store"], info.get("seller", ""))
 
         message = (
             "🔔 <b>STOK GELDİ! (Tekrar Satışta)</b>\n\n"
             f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
-            f"🏪 <b>{store}</b>{category_str}\n\n"
+            f"🏪 <b>{store}</b>{category_str}{seller_badge}\n\n"
             f"💳 <b>Fiyat: {self.format_price(info['current_price'])}</b>"
         )
 
@@ -467,6 +507,7 @@ class TelegramNotifier:
         url = html.escape(info["url"], quote=True)
         store = html.escape(info["store"], quote=False)
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
+        seller_badge = self._format_seller_badge(info["store"], info.get("seller", ""))
         price = info["current_price"]
         max_price = float(target_rule.get("max_price", 0.0))
         label = html.escape(str(target_rule.get("label", target_rule.get("keyword", "Avcı Hedefi"))), quote=False)
@@ -477,7 +518,7 @@ class TelegramNotifier:
             "🎯🎯🎯 <b>[HEDEF FİYAT ALARMI YAKALANDI!]</b> 🎯🎯🎯\n"
             f"⚡ <b>{label.upper()}: BELİRLENEN TAVANIN ALTINDA!</b>\n\n"
             f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
-            f"🏪 <b>{store}</b>{category_str}\n\n"
+            f"🏪 <b>{store}</b>{category_str}{seller_badge}\n\n"
             f"🎯 <b>Hedef Tavanınız:</b> {self.format_price(max_price)}\n"
             f"💥 <b>GÜNCEL FİYAT:</b> <b>{self.format_price(price)}</b>"
             f"{margin_str}"

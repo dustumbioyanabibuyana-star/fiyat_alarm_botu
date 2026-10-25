@@ -104,7 +104,8 @@ class Database:
                     is_in_stock INTEGER NOT NULL DEFAULT 1,
                     first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     last_checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    is_muted INTEGER NOT NULL DEFAULT 0
+                    is_muted INTEGER NOT NULL DEFAULT 0,
+                    seller TEXT DEFAULT '' 
                 );
             """)
 
@@ -134,6 +135,8 @@ class Database:
             cols = [row[1] for row in cursor.fetchall()]
             if "is_muted" not in cols:
                 cursor.execute("ALTER TABLE products ADD COLUMN is_muted INTEGER NOT NULL DEFAULT 0;")
+            if "seller" not in cols:
+                cursor.execute("ALTER TABLE products ADD COLUMN seller TEXT DEFAULT '';")
 
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_url ON products(url);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_product_id ON price_history(product_id);")
@@ -204,6 +207,7 @@ class Database:
         campaign_name: Optional[str] = None,
         is_in_stock: bool = True,
         category: str = "",
+        seller: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], bool, bool]:
         """
         Inserts or updates product data.
@@ -234,12 +238,12 @@ class Database:
 
                 cursor.execute("""
                     INSERT INTO products (
-                        url, store, title, category,
+                        url, store, seller, title, category,
                         current_price, normal_price, campaign_price, campaign_name,
                         lowest_price, is_in_stock, first_seen_at, last_checked_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    url, store, title, category,
+                    url, store, seller or "", title, category,
                     current_price, normal_price, campaign_price, campaign_name,
                     lowest_price, stock_int, now_str, now_str
                 ))
@@ -293,12 +297,15 @@ class Database:
                         campaign_name = ?,
                         lowest_price = ?,
                         is_in_stock = ?,
-                        last_checked_at = ?
+                        last_checked_at = ?,
+                        seller = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE seller END
                     WHERE id = ?
                 """, (
                     title, store, prod_category,
                     saved_current_price, normal_price, campaign_price, campaign_name,
-                    new_lowest_price, stock_int, now_str, product_id
+                    new_lowest_price, stock_int, now_str,
+                    seller, seller, seller,
+                    product_id
                 ))
 
                 # Record history only if valid price changed

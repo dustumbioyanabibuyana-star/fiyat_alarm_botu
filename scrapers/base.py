@@ -95,6 +95,7 @@ class ParsedProduct:
     campaign_price: Optional[float] = None
     campaign_name: Optional[str] = None
     is_in_stock: bool = True
+    seller: Optional[str] = None
 
     @property
     def effective_price(self) -> float:

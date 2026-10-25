@@ -326,6 +326,20 @@ class AmazonScraper(BaseScraper):
 
         clean_url = self.canonicalize_url(url)
 
+        # Extract seller / merchant information
+        seller = None
+        seller_el = (
+            ppd.select_one("#sellerProfileTriggerId")
+            or ppd.select_one("#merchant-info")
+            or ppd.select_one("#tabular-buybox .tabular-buybox-container [aria-label*='Satıcı']")
+        )
+        if seller_el:
+            raw_s = seller_el.get_text(strip=True)
+            clean_s = re.sub(r"^(Satıcı|Tarafından satılır|Gönderici ve Satıcı)[\s:]*", "", raw_s, flags=re.IGNORECASE).strip()
+            clean_s = clean_s.split(".")[0].strip() if "tarafından" in clean_s.lower() else clean_s
+            if clean_s:
+                seller = clean_s
+
         return ParsedProduct(
             url=clean_url,
             title=title,
@@ -333,6 +347,7 @@ class AmazonScraper(BaseScraper):
             campaign_price=campaign_price,
             campaign_name=campaign_name,
             is_in_stock=is_in_stock,
+            seller=seller,
         )
 
     def parse_category_page(self, html: str) -> List[ParsedProduct]:

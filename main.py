@@ -888,6 +888,7 @@ class PriceTrackerEngine:
                     campaign_name=verified_prod.campaign_name,
                     is_in_stock=False,
                     category=prod_category,
+                    seller=getattr(verified_prod, "seller", getattr(parsed, "seller", None)),
                 )
                 stats["scanned_products"] += 1
                 return
@@ -910,6 +911,7 @@ class PriceTrackerEngine:
                     campaign_name=verified_prod.campaign_name,
                     is_in_stock=verified_prod.is_in_stock,
                     category=prod_category,
+                    seller=getattr(verified_prod, "seller", getattr(parsed, "seller", None)),
                 )
                 stats["scanned_products"] += 1
                 return
@@ -930,6 +932,7 @@ class PriceTrackerEngine:
             campaign_name=parsed.campaign_name,
             is_in_stock=parsed.is_in_stock,
             category=prod_category,
+            seller=getattr(parsed, "seller", None),
         )
         stats["scanned_products"] += 1
 
