@@ -133,15 +133,19 @@ def analyze_discount(
 
     if is_fake:
         diff = new_price - median_price
-        diff_str = f"+{format_price_tr(diff)}" if diff > 0 else "0 TL"
+        if diff > 0.01:
+            status_text = f"Normalden pahalı (+{format_price_tr(diff)})"
+        else:
+            status_text = "Normal medyan fiyatta"
+
         if min_recorded < median_price and lowest_date_str:
             compact_badge = (
-                f"⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı ({diff_str}) | "
+                f"⚠️ <b>SAHTE İNDİRİM:</b> {status_text} | "
                 f"Gerçek dip: {format_price_tr(min_recorded)} ({lowest_date_str})"
             )
         else:
             compact_badge = (
-                f"⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı ({diff_str}) | "
+                f"⚠️ <b>SAHTE İNDİRİM:</b> {status_text} | "
                 f"Piyasa medyanı: {format_price_tr(median_price)}"
             )
     else:
