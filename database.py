@@ -50,10 +50,11 @@ class Database:
                 os.makedirs(abs_dir, exist_ok=True)
 
     def _get_connection(self) -> sqlite3.Connection:
-        """Helper to get a SQLite connection with Row factory enabled and foreign keys enforced."""
+        """Helper to get a SQLite connection with Row factory enabled, busy timeout, and foreign keys enforced."""
         conn = sqlite3.connect(self.db_path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 30000;")
         return conn
 
     def _recover_malformed_db(self) -> None:
@@ -544,4 +545,12 @@ class Database:
             cursor.execute("SELECT COUNT(id) FROM products")
             row = cursor.fetchone()
             return row[0] if row else 0
+
+    def checkpoint_wal(self) -> None:
+        """Executes a WAL checkpoint to truncate WAL and SHM journal buffers."""
+        try:
+            with self._get_connection() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        except Exception:
+            pass
 

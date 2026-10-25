@@ -117,9 +117,13 @@ class TelegramNotifier:
             return False
 
         endpoint = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
+        safe_text = text
+        if safe_text and len(safe_text) > 4000:
+            safe_text = safe_text[:3920] + "\n\n<i>...(mesaj sınırı nedeniyle kısaltıldı)</i>"
+
         payload = {
             "chat_id": self.chat_id,
-            "text": text,
+            "text": safe_text,
             "parse_mode": parse_mode,
             "disable_web_page_preview": disable_web_page_preview,
         }
