@@ -295,11 +295,11 @@ class TelegramNotifier:
         header_lines: List[str] = []
         if is_glitch:
             header_lines.append("🚨🚨🚨 <b>[OLASI FİYAT HATASI / ACİL KUPON İHTİMALİ]</b> 🚨🚨🚨")
-            header_lines.append("⚡ <b>SANİYELER İÇİNDE BİTEBİLİR - HEMEN AL!</b>")
+            header_lines.append("⚡ <b>YÜKSEK İNDİRİM ORANI TESPİT EDİLDİ</b>")
         elif tier == 3:
             header_lines = [
                 "🚨🚨🚨 <b>[FİYAT HATASI / GLITCH]</b> 🚨🚨🚨",
-                "⚡ <b>SANİYELER İÇİNDE BİTEBİLİR - HEMEN AL!</b>",
+                "⚡ <b>YÜKSEK İNDİRİM ORANI TESPİT EDİLDİ</b>",
             ]
             if discount_pct >= 50.0:
                 header_lines.append("⚠️ <b>%50+ DEV İNDİRİM: FİYAT HATASI İHTİMALİ YÜKSEK!</b>")
@@ -433,12 +433,7 @@ class TelegramNotifier:
         discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
         tier = self.get_alert_tier(saving_tl, discount_pct)
 
-        if is_glitch or tier == 3:
-            button_text = "⚡ KOŞ HEMEN AL / FİYAT HATASI ⚡"
-        elif tier == 2:
-            button_text = "🔥 Fırsatı Yakala / Satın Al"
-        else:
-            button_text = "🛍️ Ürünü İncele / Satın Al"
+        button_text = "🛒 Ürüne Git"
 
         product_id = info.get("id") or (product.get("id") if isinstance(product, dict) else getattr(product, "id", None))
         if product_id:
@@ -483,7 +478,7 @@ class TelegramNotifier:
 
         reply_markup = {
             "inline_keyboard": [
-                [{"text": "🔍 Ürünü İncele", "url": info["url"]}]
+                [{"text": "🛒 Ürüne Git", "url": info["url"]}]
             ]
         }
         return self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
@@ -506,7 +501,7 @@ class TelegramNotifier:
 
         reply_markup = {
             "inline_keyboard": [
-                [{"text": "⚡ Hemen Satın Al", "url": info["url"]}]
+                [{"text": "🛒 Ürüne Git", "url": info["url"]}]
             ]
         }
         return self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
@@ -541,7 +536,7 @@ class TelegramNotifier:
 
         reply_markup = {
             "inline_keyboard": [
-                [{"text": "⚡ KOŞ HEMEN AL / STOK BİTEBİLİR ⚡", "url": info["url"]}]
+                [{"text": "🛒 Ürüne Git", "url": info["url"]}]
             ]
         }
         return self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
@@ -551,7 +546,7 @@ class TelegramNotifier:
         self,
         product_url: str,
         product_id: Optional[int] = None,
-        button_text: str = "🛒 Mağazaya Git",
+        button_text: str = "🛒 Ürüne Git",
     ) -> Dict[str, Any]:
         """Constructs an interactive Telegram inline keyboard for deal notifications."""
         keyboard = []

@@ -500,12 +500,21 @@ class Database:
             """, (limit,))
             return [dict(row) for row in cursor.fetchall()]
 
-    def find_cross_store_prices(self, title: str, current_store: str, limit: int = 3) -> List[Dict[str, Any]]:
+    def find_cross_store_prices(self, title: str, current_store: str, category: str = "", limit: int = 3) -> List[Dict[str, Any]]:
         """
         Finds matching/identical products in other stores based on distinctive hardware keywords.
         Returns list of dicts with keys: 'store', 'price', 'title', 'url'.
+        Prebuilt systems / OEM packages are strictly excluded from cross-store price comparison.
         """
         import re
+        cat_lower = (category or "").lower()
+        title_lower = title.lower()
+
+        # Prebuilt systems / OEM packages must NEVER be benchmarked against cross-store items
+        is_prebuilt = any(s in cat_lower for s in ["hazır sistem", "hazir sistem", "oem paket", "oyun bilgisayarı", "masaüstü"]) or any(s in title_lower for s in ["hazır sistem", "hazir sistem", "oem paket", "gaming pc", "masaüstü pc", "oem sistem"])
+        if is_prebuilt:
+            return []
+
         tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9\-]+", title) if len(t) >= 3]
         strong_tokens = [t for t in tokens if any(c.isdigit() for c in t) and len(t) >= 4]
         if not strong_tokens:
@@ -521,6 +530,15 @@ class Database:
             for token in strong_tokens[:2]:
                 query_conds.append("LOWER(title) LIKE ?")
                 params.append(f"%{token}%")
+
+            # Exclude prebuilt OEM systems from matching standalone components
+            for junk in ["hazır sistem", "hazir sistem", "oem paket", "gaming pc", "masaüstü"]:
+                query_conds.append("LOWER(title) NOT LIKE ?")
+                params.append(f"%{junk}%")
+
+            if category:
+                query_conds.append("(category = '' OR category = ?)")
+                params.append(category)
 
             where_clause = " AND ".join(query_conds)
             sql = f"""

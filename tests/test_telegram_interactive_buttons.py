@@ -98,7 +98,7 @@ class TestNotifierInlineKeyboards:
         
         # Row 2: Store link (Ürünü İncele / Satın Al)
         row2_texts = [btn["text"] for btn in rows[1]]
-        assert any("Mağaza" in t for t in row2_texts)
+        assert any("Ürüne Git" in t for t in row2_texts)
         assert rows[1][0]["url"] == "https://www.vatanbilgisayar.com/test.html"
 
 

@@ -700,6 +700,10 @@ class PriceTrackerEngine:
         text = f"{title} {url}".lower()
         for kw in self.priority_keywords:
             if kw and kw in text:
+                # If keyword is CPU (7800x3d, 9800x3d), enforce pure CPU guard so prebuilts/coolers are excluded
+                if any(c in kw for c in ["7800x3d", "9800x3d"]):
+                    if not is_pure_cpu(title, kw):
+                        continue
                 return True
 
         # Check if explicitly configured as priority/vip in products config
@@ -1082,6 +1086,7 @@ class PriceTrackerEngine:
                             cross_store_matches = self.db.find_cross_store_prices(
                                 title=parsed.title,
                                 current_store=updated_row.get("store", ""),
+                                category=updated_row.get("category", ""),
                                 limit=3,
                             )
                         except Exception:
