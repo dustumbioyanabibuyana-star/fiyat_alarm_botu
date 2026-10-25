@@ -207,10 +207,10 @@ class HepsiburadaScraper(BaseScraper):
                 card_text_lower = card.get_text(" ", strip=True).lower()
                 is_in_stock = not any(term in card_text_lower for term in ["tükendi", "stokta yok", "gelince haber ver", "temin edilemiyor"])
 
-                # 4. Final Cash/Card Price (Strictly avoiding installment traps like "Peşin fiyatına 6x...")
+                # 4. Final Cash/Card Price (Strictly avoiding installment traps like "Peşin fiyatına 6x..." and discount badge concatenations)
                 price = None
-                # Method A: Direct final price element
-                price_el = card.select_one("[data-test-id^='final-price'], [class*='finalPrice'], [class*='priceInfo']")
+                # Method A: Direct final price element (Never select parent wrappers like priceInfo which bundle % discount)
+                price_el = card.select_one("[data-test-id^='final-price'], [class*='finalPrice']")
                 if price_el:
                     try:
                         price = self.clean_price(price_el.get_text(strip=True))
@@ -228,14 +228,13 @@ class HepsiburadaScraper(BaseScraper):
                             except ValueError:
                                 price = None
 
-                # Method C: Search priceAreaRoot while explicitly decomposing the campaign/affordability element
+                # Method C: Search priceAreaRoot while explicitly decomposing original prices, discount percentages, and campaigns
                 if price is None:
                     price_area = card.select_one("[class*='priceAreaRoot']")
                     if price_area:
-                        # Clone or extract without affordability
-                        afford = price_area.select_one("[class*='campaignRoot'], [data-test-id*='affordability']")
-                        if afford:
-                            afford.extract()
+                        # Decompose all noise elements that might concatenate numbers
+                        for bad in price_area.select("[class*='originalPriceArea'], [class*='discountRate'], [class*='campaignRoot'], [data-test-id*='affordability']"):
+                            bad.extract()
                         price_match = re.search(r"(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)\s*TL", price_area.get_text(strip=True))
                         if price_match:
                             try:
