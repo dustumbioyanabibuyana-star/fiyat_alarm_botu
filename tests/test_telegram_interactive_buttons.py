@@ -90,15 +90,16 @@ class TestNotifierInlineKeyboards:
         rows = keyboard["inline_keyboard"]
         assert len(rows) >= 2
         
-        # Row 1: Store link and Chart
+        # Row 1: Mute button and Chart
         row1_texts = [btn["text"] for btn in rows[0]]
-        assert any("Mağaza" in t for t in row1_texts)
+        assert any("Sustur" in t for t in row1_texts)
         assert any("Grafi" in t for t in row1_texts)
+        assert rows[0][0]["callback_data"] == "mute:42"
         
-        # Row 2: Mute button
+        # Row 2: Store link (Ürünü İncele / Satın Al)
         row2_texts = [btn["text"] for btn in rows[1]]
-        assert any("Sustur" in t for t in row2_texts)
-        assert rows[1][0]["callback_data"] == "mute:42"
+        assert any("Mağaza" in t for t in row2_texts)
+        assert rows[1][0]["url"] == "https://www.vatanbilgisayar.com/test.html"
 
 
 class TestTelegramBotCallbacksAndFirsatlar:

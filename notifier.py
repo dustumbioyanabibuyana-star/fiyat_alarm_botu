@@ -385,9 +385,11 @@ class TelegramNotifier:
 
         product_id = info.get("id") or (product.get("id") if isinstance(product, dict) else getattr(product, "id", None))
         if product_id:
-            reply_markup = self.create_deal_keyboard(product_url=info["url"], product_id=product_id)
-            if reply_markup.get("inline_keyboard") and reply_markup["inline_keyboard"][0]:
-                reply_markup["inline_keyboard"][0][0]["text"] = button_text
+            reply_markup = self.create_deal_keyboard(
+                product_url=info["url"],
+                product_id=product_id,
+                button_text=button_text,
+            )
         else:
             reply_markup = {
                 "inline_keyboard": [
@@ -489,16 +491,23 @@ class TelegramNotifier:
         self,
         product_url: str,
         product_id: Optional[int] = None,
+        button_text: str = "🛒 Mağazaya Git",
     ) -> Dict[str, Any]:
         """Constructs an interactive Telegram inline keyboard for deal notifications."""
-        row1 = [{"text": "🛒 Mağazaya Git", "url": product_url}]
+        keyboard = []
         if product_id is not None:
-            row1.append({"text": "📊 Fiyat Grafiği", "callback_data": f"chart:{product_id}"})
-
-        keyboard = [row1]
-        if product_id is not None:
+            # Row 1: Mute and Chart
             keyboard.append([
-                {"text": "🔕 Bu Ürünü Sustur", "callback_data": f"mute:{product_id}"}
+                {"text": "🔕 Bu Ürünü Sustur", "callback_data": f"mute:{product_id}"},
+                {"text": "📊 Fiyat Grafiği", "callback_data": f"chart:{product_id}"},
+            ])
+            # Row 2: Store link (Ürünü İncele / Satın Al)
+            keyboard.append([
+                {"text": button_text, "url": product_url}
+            ])
+        else:
+            keyboard.append([
+                {"text": button_text, "url": product_url}
             ])
 
         return {"inline_keyboard": keyboard}
