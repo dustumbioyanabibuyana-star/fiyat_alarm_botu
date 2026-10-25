@@ -94,7 +94,9 @@ def test_notifier_consistent_urune_git_buttons():
 
 
 def test_target_alert_prices_in_config():
-    with open(r"C:\Users\Abrex\Documents\fiyat_alarm_botu\config.yaml", "r", encoding="utf-8") as f:
+    from pathlib import Path
+    cfg_file = Path(__file__).resolve().parent.parent / "config.yaml"
+    with open(cfg_file, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
     alerts = {r["keyword"]: r for r in cfg.get("target_alerts", [])}

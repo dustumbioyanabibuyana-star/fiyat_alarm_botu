@@ -65,7 +65,9 @@ products: []
 
 
 def test_config_yaml_has_no_categories_in_products_section():
-    with open(r"C:\Users\Abrex\Documents\fiyat_alarm_botu\config.yaml", "r", encoding="utf-8") as f:
+    from pathlib import Path
+    cfg_file = Path(__file__).resolve().parent.parent / "config.yaml"
+    with open(cfg_file, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
     prod_urls = [p["url"] if isinstance(p, dict) else str(p) for p in cfg.get("products", [])]
