@@ -537,3 +537,11 @@ class Database:
             cursor.execute("SELECT category, COUNT(id) as cnt FROM products WHERE category IS NOT NULL AND category != '' GROUP BY category ORDER BY cnt DESC")
             return {row["category"]: row["cnt"] for row in cursor.fetchall()}
 
+    def get_product_count(self) -> int:
+        """Returns exact count of products in the database using fast SQL aggregate."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(id) FROM products")
+            row = cursor.fetchone()
+            return row[0] if row else 0
+

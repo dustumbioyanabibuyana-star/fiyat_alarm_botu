@@ -529,8 +529,10 @@ class PriceTrackerEngine:
         return None
 
     def _get_product_count(self) -> int:
-        """Returns total count of products in the database."""
+        """Returns total count of products in the database using high-speed SQL count."""
         try:
+            if hasattr(self.db, "get_product_count"):
+                return self.db.get_product_count()
             return len(self.db.get_all_products())
         except Exception:
             return 0
@@ -1357,13 +1359,13 @@ class PriceTrackerEngine:
 
         def _get_domain_limit(d: str) -> int:
             if "amazon" in d:
-                return 1
+                return 3
             if "incehesap" in d:
                 return 6
             if "vatan" in d:
-                return 4
+                return 6
             if "mediamarkt" in d:
-                return 3
+                return 4
             if "gaming.gen.tr" in d:
                 return 3
             if "tebilon" in d:
@@ -1371,7 +1373,7 @@ class PriceTrackerEngine:
             if "sinerji" in d:
                 return 3
             if "hepsiburada" in d:
-                return 4
+                return 6
             return max_concurrency_per_domain
 
         self.current_cycle += 1
@@ -1401,16 +1403,16 @@ class PriceTrackerEngine:
 
                     products = await asyncio.to_thread(_fetch)
 
-                    cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
-                    async with db_lock:
-                        stats["scanned_categories"] += 1
-                        for prod in products:
-                            self._process_product(
-                                prod,
-                                category=category_name,
-                                stats=stats,
-                                notify_restock=cat_notify_restock,
-                            )
+                cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
+                async with db_lock:
+                    stats["scanned_categories"] += 1
+                    for prod in products:
+                        self._process_product(
+                            prod,
+                            category=category_name,
+                            stats=stats,
+                            notify_restock=cat_notify_restock,
+                        )
             except Exception as e:
                 async with db_lock:
                     stats["errors"] += 1
@@ -1451,15 +1453,15 @@ class PriceTrackerEngine:
 
                     prod = await asyncio.to_thread(_fetch)
 
-                    if prod:
-                        async with db_lock:
-                            self._process_product(
-                                prod,
-                                category=category_name,
-                                stats=stats,
-                                notify_restock=notify_restock,
-                                is_detail_page=True,
-                            )
+                if prod:
+                    async with db_lock:
+                        self._process_product(
+                            prod,
+                            category=category_name,
+                            stats=stats,
+                            notify_restock=notify_restock,
+                            is_detail_page=True,
+                        )
             except Exception as e:
                 async with db_lock:
                     stats["errors"] += 1

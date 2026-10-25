@@ -1,5 +1,5 @@
 @echo off
-title Fiyat Alarm Botu - Vatan / MediaMarkt / Amazon / Teknosa / Incehesap / Itopya
+title Fiyat Alarm Botu - Vatan / MediaMarkt / Amazon / Teknosa / Incehesap / Itopya / Hepsiburada
 
 echo ========================================================
 echo         FIYAT ALARM BOTU - SUPERVISOR BASLATICI
