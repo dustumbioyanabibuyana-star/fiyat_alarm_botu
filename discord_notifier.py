@@ -58,6 +58,8 @@ class DiscordNotifier:
                 "store": product.get("store", "Bilinmeyen Mağaza"),
                 "category": product.get("category", ""),
                 "current_price": product.get("current_price"),
+                "coupon_discount": product.get("coupon_discount"),
+                "coupon_description": product.get("coupon_description"),
             }
         return {
             "title": getattr(product, "title", "İsimsiz Ürün"),
@@ -65,6 +67,8 @@ class DiscordNotifier:
             "store": getattr(product, "store", "Bilinmeyen Mağaza"),
             "category": getattr(product, "category", ""),
             "current_price": getattr(product, "effective_price", getattr(product, "normal_price", None)),
+            "coupon_discount": getattr(product, "coupon_discount", None),
+            "coupon_description": getattr(product, "coupon_description", None),
         }
 
     def send_embed(self, embed: Dict[str, Any]) -> bool:
@@ -131,6 +135,14 @@ class DiscordNotifier:
         ]
         if info["category"]:
             fields.append({"name": "Kategori", "value": info["category"], "inline": True})
+        if info.get("coupon_discount") and float(info["coupon_discount"]) > 0:
+            c_val = float(info["coupon_discount"])
+            c_desc = info.get("coupon_description") or "Kupon İndirimi"
+            fields.append({
+                "name": "🎟️ Kupon Fırsatı",
+                "value": f"-{self.format_price(c_val)} ({c_desc})",
+                "inline": True
+            })
 
         if cross_store_matches:
             market_parts = [f"**{m['store']}**: {self.format_price(m['price'])}" for m in cross_store_matches]
@@ -189,3 +201,41 @@ class DiscordNotifier:
             ],
         }
         return self.send_embed(embed)
+
+    def build_price_drop_embed(
+        self,
+        product: Union[Dict[str, Any], Any],
+        old_price: float,
+        new_price: float,
+        is_glitch: bool = False,
+        is_vip: bool = False,
+        is_all_time_low: bool = False,
+        cross_store_matches: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        info = self._extract_product_info(product)
+        saving_tl = max(0.0, old_price - new_price)
+        discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
+        title = f"📉 [FIRSAT] {info['title']}"
+        color = self.COLOR_NORMAL_DEAL
+        fields = [
+            {"name": "Eski Fiyat", "value": f"~~{self.format_price(old_price)}~~", "inline": True},
+            {"name": "Yeni Fiyat", "value": f"**{self.format_price(new_price)}**", "inline": True},
+            {"name": "Kazanç", "value": f"**{self.format_price(saving_tl)}** (%{discount_pct:.1f})", "inline": True},
+            {"name": "Mağaza", "value": info["store"], "inline": True},
+        ]
+        if info["category"]:
+            fields.append({"name": "Kategori", "value": info["category"], "inline": True})
+        if info.get("coupon_discount") and float(info["coupon_discount"]) > 0:
+            c_val = float(info["coupon_discount"])
+            c_desc = info.get("coupon_description") or "Kupon İndirimi"
+            fields.append({
+                "name": "🎟️ Kupon Fırsatı",
+                "value": f"-{self.format_price(c_val)} ({c_desc})",
+                "inline": True
+            })
+        return {
+            "title": title[:256],
+            "url": info["url"],
+            "color": color,
+            "fields": fields,
+        }

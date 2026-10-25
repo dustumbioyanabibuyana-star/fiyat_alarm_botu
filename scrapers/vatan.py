@@ -1,3 +1,4 @@
+import re
 import threading
 """
 Vatan Bilgisayar Scraper Module.
@@ -268,6 +269,15 @@ class VatanScraper(BaseScraper):
 
             # Campaign price extraction
             campaign_price, campaign_name = self._extract_campaign_details(card)
+            if not campaign_price and normal_price > 0:
+                basket_el = card.select_one(".basket-discount, [class*='basket'], [class*='campaign']")
+                if basket_el:
+                    b_txt = basket_el.get_text(strip=True)
+                    m_p = re.search(r"%\s*(\d{1,2})|(\d{1,2})\s*%", b_txt, re.I)
+                    if m_p:
+                        pct = float(m_p.group(1) or m_p.group(2))
+                        campaign_price = round(normal_price * (1.0 - pct / 100.0), 2)
+                        campaign_name = b_txt
 
             # Skip cards with neither valid title nor valid price
             if not title and normal_price == 0.0:

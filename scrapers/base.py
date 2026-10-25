@@ -86,6 +86,38 @@ def is_accessory_for_category(title: str, category: str) -> bool:
     return False
 
 
+def is_pure_cpu(title: str, target_keyword: str = "") -> bool:
+    """
+    Validates whether a title is strictly a standalone processor (CPU),
+    and NOT a prebuilt PC, bundle, liquid cooler, case, fan, or accessory.
+    Specifically guards high-demand CPUs like 7800X3D and 9800X3D.
+    """
+    if not title:
+        return False
+    t_lower = title.lower()
+
+    if target_keyword:
+        kw = target_keyword.lower().strip()
+        if kw not in t_lower:
+            return False
+
+    # Negative terms that disqualify the listing from being a pure CPU
+    cpu_junk_keywords = [
+        "hazır sistem", "hazir sistem", "oem paket", "oem sistem", "oyun bilgisayarı",
+        "oyuncu bilgisayarı", "gaming pc", "masaüstü pc", "masaüstü bilgisayar",
+        "sıvı soğutma", "sivi sogutma", "sıvı soğutucu", "sivi sogutucu",
+        "hava soğutma", "işlemci soğutucu", "cpu cooler", "liquid cooler",
+        "cooler master", "thermalright", "corsair", "deepcool", "nzxt", "arctic",
+        "fan", "kasa", "case", "anakart", "motherboard", "bundle", "set",
+        "termal macun", "thermal paste", "braket", "bracket", "montaj"
+    ]
+    for junk in cpu_junk_keywords:
+        if re.search(r"(?:^|[^\w])" + re.escape(junk) + r"(?:[^\w]|$)", t_lower):
+            return False
+
+    return True
+
+
 @dataclass
 class ParsedProduct:
     """Represents a product parsed from a retail website."""
@@ -96,13 +128,15 @@ class ParsedProduct:
     campaign_name: Optional[str] = None
     is_in_stock: bool = True
     seller: Optional[str] = None
+    coupon_discount: Optional[float] = None
+    coupon_description: Optional[str] = None
 
     @property
     def effective_price(self) -> float:
-        """Returns campaign_price if present and > 0, otherwise normal_price."""
-        if self.campaign_price is not None and self.campaign_price > 0:
-            return self.campaign_price
-        return self.normal_price
+        """Returns campaign_price (or normal_price) minus any coupon_discount."""
+        base = self.campaign_price if (self.campaign_price is not None and self.campaign_price > 0) else self.normal_price
+        discount = self.coupon_discount if (self.coupon_discount is not None and self.coupon_discount > 0) else 0.0
+        return max(0.0, base - discount)
 
 
 class BaseScraper(ABC):

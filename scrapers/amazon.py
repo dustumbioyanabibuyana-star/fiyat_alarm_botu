@@ -255,6 +255,7 @@ class AmazonScraper(BaseScraper):
             "span.apexPriceToPay",
             "span.a-price.aok-align-center:not(.a-text-price)",
             "span.a-price:not(.a-text-price)",
+            "span.a-price-whole",
         ]
         current_price = None
         for sel in price_selectors:
@@ -270,7 +271,7 @@ class AmazonScraper(BaseScraper):
                                 break
                         except ValueError:
                             pass
-                whole = p_elem.select_one("span.a-price-whole")
+                whole = p_elem if "a-price-whole" in (p_elem.get("class") or []) else p_elem.select_one("span.a-price-whole")
                 if whole and whole.get_text(strip=True):
                     w_text = whole.get_text(strip=True).replace(".", "").replace(",", "").strip()
                     fraction = p_elem.select_one("span.a-price-fraction")
@@ -340,6 +341,32 @@ class AmazonScraper(BaseScraper):
             if clean_s:
                 seller = clean_s
 
+        # 6. Coupon extraction (e.g. #couponBadge or clip-coupon)
+        coupon_discount = None
+        coupon_description = None
+        coupon_elem = ppd.select_one("#couponBadge, [class*='couponBadge'], [id*='coupon'], .clip-coupon, [data-csa-c-coupon-type]") or soup.select_one("#couponBadge")
+        if coupon_elem:
+            c_text = coupon_elem.get_text(" ", strip=True)
+            m_cpn = re.search(r"(\d{1,3}(?:\.\d{3})*|\d+)\s*TL\s*(?:kupon|tasarruf|indirim)?", c_text, re.I)
+            if m_cpn:
+                try:
+                    c_val = float(m_cpn.group(1).replace(".", ""))
+                    if 0 < c_val < normal_price:
+                        coupon_discount = c_val
+                        coupon_description = c_text.strip()
+                except ValueError:
+                    pass
+            if coupon_discount is None:
+                m_pct = re.search(r"%?\s*(\d{1,2})\s*%\s*(?:kupon|indirim)", c_text, re.I)
+                if m_pct:
+                    try:
+                        pct = float(m_pct.group(1))
+                        if 0 < pct <= 50:
+                            coupon_discount = round(normal_price * (pct / 100.0), 2)
+                            coupon_description = f"%{int(pct)} Kupon Tasarrufu"
+                    except ValueError:
+                        pass
+
         return ParsedProduct(
             url=clean_url,
             title=title,
@@ -348,6 +375,8 @@ class AmazonScraper(BaseScraper):
             campaign_name=campaign_name,
             is_in_stock=is_in_stock,
             seller=seller,
+            coupon_discount=coupon_discount,
+            coupon_description=coupon_description,
         )
 
     def parse_category_page(self, html: str) -> List[ParsedProduct]:

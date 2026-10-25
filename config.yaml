@@ -52,8 +52,12 @@ target_alerts:
     label: "RTX 5060 / 5060 Ti Avı"
   - keyword: "7800x3d"
     min_price: 6000
-    max_price: 13500
-    label: "7800X3D Avı"
+    max_price: 16500
+    label: "7800X3D Avı (Sadece İşlemci)"
+  - keyword: "9800x3d"
+    min_price: 10000
+    max_price: 26000
+    label: "9800X3D Avı (Sadece İşlemci)"
 
 # Kategori / Sayfalama Linkleri
 categories:

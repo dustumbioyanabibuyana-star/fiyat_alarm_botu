@@ -33,7 +33,7 @@ if __package__:
     from .notifier import TelegramNotifier
     from .telegram_bot import TelegramBotService
     from .discord_notifier import DiscordNotifier
-    from .scrapers.base import ParsedProduct, is_accessory_for_category
+    from .scrapers.base import ParsedProduct, is_accessory_for_category, is_pure_cpu
     from .scrapers.vatan import VatanScraper
     from .scrapers.teknosa import TeknosaScraper
     from .scrapers.mediamarkt import MediaMarktScraper
@@ -49,7 +49,7 @@ else:
     from notifier import TelegramNotifier
     from telegram_bot import TelegramBotService
     from discord_notifier import DiscordNotifier
-    from scrapers.base import ParsedProduct, is_accessory_for_category
+    from scrapers.base import ParsedProduct, is_accessory_for_category, is_pure_cpu
     from scrapers.vatan import VatanScraper
     from scrapers.teknosa import TeknosaScraper
     from scrapers.mediamarkt import MediaMarktScraper
@@ -933,6 +933,8 @@ class PriceTrackerEngine:
             is_in_stock=parsed.is_in_stock,
             category=prod_category,
             seller=getattr(parsed, "seller", None),
+            coupon_discount=getattr(parsed, "coupon_discount", None),
+            coupon_description=getattr(parsed, "coupon_description", None),
         )
         stats["scanned_products"] += 1
 
@@ -952,6 +954,10 @@ class PriceTrackerEngine:
 
                 # Guard GPU sniping alerts against cables, brackets, and accessories
                 if any(g in kw for g in ["5090", "5080", "5070", "5060"]) and is_accessory_for_category(parsed.title, "Ekran Kartı"):
+                    continue
+
+                # Guard CPU sniping alerts (7800x3d, 9800x3d) strictly against prebuilt PCs, liquid coolers, and cases
+                if any(c in kw for c in ["7800x3d", "9800x3d"]) and not is_pure_cpu(parsed.title, kw):
                     continue
 
                 if kw and kw in title_lower:
@@ -1176,6 +1182,96 @@ class PriceTrackerEngine:
             return ((current - 1) % interval) == 0
         return True
 
+
+    def inspect_priority_coupons(self, batch_size: int = 15) -> int:
+        """
+        Background Round-Robin Coupon Inspector.
+        Inspects live product detail pages for prioritized categories:
+        (İşlemci, Ekran Kartı, Oyuncu Monitörü, RAM Bellek, RAM)
+        without blocking or stalling the main 75-second cycle.
+        Safely discovers store coupons (e.g. 1.000 TL coupon on Hepsiburada/Amazon)
+        and triggers price drop notifications if coupon reduces effective price.
+        """
+        with self.db._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT id, url, title, store, category, current_price, normal_price, campaign_price, is_in_stock, seller
+                FROM products
+                WHERE is_in_stock = 1
+                  AND (
+                    LOWER(category) IN ('işlemci', 'islemci', 'ekran kartı', 'ekran karti', 'oyuncu monitörü', 'oyuncu monitoru', 'ram bellek', 'ram')
+                    OR LOWER(title) LIKE '%7800x3d%'
+                    OR LOWER(title) LIKE '%9800x3d%'
+                    OR LOWER(title) LIKE '%5090%'
+                    OR LOWER(title) LIKE '%5080%'
+                    OR LOWER(title) LIKE '%5070%'
+                  )
+                ORDER BY id ASC
+            """)
+            rows = cursor.fetchall()
+
+        if not rows:
+            return 0
+
+        if not hasattr(self, "_coupon_cursor_idx"):
+            self._coupon_cursor_idx = 0
+
+        total = len(rows)
+        batch = []
+        for i in range(min(batch_size, total)):
+            idx = (self._coupon_cursor_idx + i) % total
+            batch.append(dict(rows[idx]))
+        self._coupon_cursor_idx = (self._coupon_cursor_idx + len(batch)) % total
+
+        updated_count = 0
+        for item in batch:
+            url = item["url"]
+            try:
+                scraper = self.get_scraper_for_url(url)
+                if not hasattr(scraper, "parse_product_page"):
+                    continue
+                html = scraper.fetch_html(url)
+                if not html:
+                    continue
+                parsed = scraper.parse_product_page(html, url=url)
+                if not parsed:
+                    continue
+
+                if any(kw in item["title"].lower() for kw in ["7800x3d", "9800x3d"]):
+                    if not is_pure_cpu(parsed.title or item["title"]):
+                        continue
+
+                if parsed.coupon_discount and parsed.coupon_discount > 0:
+                    updated_row, is_new, is_price_drop = self.db.upsert_product(
+                        url=url,
+                        title=parsed.title or item["title"],
+                        store=item["store"],
+                        normal_price=parsed.normal_price,
+                        campaign_price=parsed.campaign_price,
+                        campaign_name=parsed.campaign_name,
+                        is_in_stock=parsed.is_in_stock,
+                        category=item["category"],
+                        seller=getattr(parsed, "seller", item.get("seller")),
+                        coupon_discount=parsed.coupon_discount,
+                        coupon_description=parsed.coupon_description,
+                    )
+                    updated_count += 1
+                    if is_price_drop:
+                        logger.info(
+                            f"🎟️ [KUPON YAKALANDI] {item['title']}: "
+                            f"{parsed.coupon_discount:,.2f} TL kupon! Net Fiyat: {parsed.effective_price:,.2f} TL"
+                        )
+                        self.notifier.send_price_drop(
+                            updated_row,
+                            old_price=item["current_price"],
+                            new_price=parsed.effective_price,
+                        )
+            except Exception as e:
+                logger.debug(f"Kupon arka plan kontrol hatası ({url}): {e}")
+                continue
+
+        return updated_count
+
     def run_cycle(self) -> Dict[str, int]:
         """
         Executes a single end-to-end scanning cycle:
@@ -1306,6 +1402,12 @@ class PriceTrackerEngine:
                 )
             except Exception as e:
                 logger.debug(f"Katalog güncelleme bildirimi gönderilemedi: {e}")
+
+        if not was_baseline:
+            try:
+                self.inspect_priority_coupons(batch_size=15)
+            except Exception as e:
+                logger.debug(f"Kupon arka plan kontrol hatası: {e}")
 
         elapsed = time.time() - cycle_start
         stats["duration_seconds"] = round(elapsed, 2)
@@ -1515,6 +1617,12 @@ class PriceTrackerEngine:
                 )
             except Exception as e:
                 logger.debug(f"Katalog güncelleme bildirimi gönderilemedi: {e}")
+
+        if not was_baseline:
+            try:
+                await asyncio.to_thread(self.inspect_priority_coupons, 15)
+            except Exception as e:
+                logger.debug(f"Kupon arka plan kontrol hatası: {e}")
 
         elapsed = time.time() - cycle_start
         stats["duration_seconds"] = round(elapsed, 2)

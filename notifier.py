@@ -101,6 +101,8 @@ class TelegramNotifier:
             campaign_name = product.get("campaign_name")
             current_price = product.get("current_price") or product.get("normal_price", 0.0)
             seller = product.get("seller")
+            coupon_discount = product.get("coupon_discount")
+            coupon_description = product.get("coupon_description")
         else:
             title = getattr(product, "title", "")
             url = getattr(product, "url", "")
@@ -109,6 +111,8 @@ class TelegramNotifier:
             campaign_name = getattr(product, "campaign_name", None)
             current_price = getattr(product, "effective_price", getattr(product, "normal_price", 0.0))
             seller = getattr(product, "seller", None)
+            coupon_discount = getattr(product, "coupon_discount", None)
+            coupon_description = getattr(product, "coupon_description", None)
 
         return {
             "title": str(title),
@@ -118,6 +122,8 @@ class TelegramNotifier:
             "campaign_name": campaign_name,
             "current_price": float(current_price) if current_price is not None else 0.0,
             "seller": str(seller).strip() if seller else "",
+            "coupon_discount": float(coupon_discount) if coupon_discount else 0.0,
+            "coupon_description": str(coupon_description).strip() if coupon_description else "",
         }
 
     def send_message(
@@ -333,6 +339,15 @@ class TelegramNotifier:
                 f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
                 f"💳 <b>Yeni Fiyat:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
                 f"💰 <b>Tasarruf:</b> <b>{self.format_price(saving_tl)}</b>"
+            )
+
+        if info.get("coupon_discount") and info["coupon_discount"] > 0:
+            c_val = info["coupon_discount"]
+            c_desc = info.get("coupon_description") or "Kupon İndirimi"
+            price_section += (
+                f"\n🎟️ <b>KUPON FIRSATI:</b> -{self.format_price(c_val)}"
+                f"\n🏷️ <b>Kupon Detayı:</b> <i>{html.escape(c_desc)}</i>"
+                f"\n🔥 <b>Kuponlu Net Fiyat:</b> <b>{self.format_price(new_price)}</b>"
             )
 
         header_prefix = ("\n".join(header_lines) + "\n\n") if header_lines else ""

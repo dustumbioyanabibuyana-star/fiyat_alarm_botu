@@ -304,6 +304,34 @@ class HepsiburadaScraper(BaseScraper):
                     logger.debug(f"[Pazar Yeri Anomalisi Filtrelendi] {title}: {price:,.2f} TL (Sahte/placeholder pazar yeri ilanı elendi).")
                     continue
 
+                # Check for category card coupon / basket badges
+                coupon_discount = None
+                coupon_description = None
+                badge_elems = card.select("[class*='badge'], [class*='campaignRoot'], [class*='discountBadge'], [data-test-id*='campaign'], [class*='promotion']")
+                badge_text = " ".join(el.get_text(" ", strip=True) for el in badge_elems)
+                if badge_text:
+                    # e.g. "Sepette 3.000 TL İndirim"
+                    m_tl = re.search(r"(?:sepette|kupon|indirim[^\d]*)\s*(\d{1,3}(?:\.\d{3})*|\d+)\s*TL", badge_text, re.I)
+                    if m_tl:
+                        try:
+                            val = float(m_tl.group(1).replace(".", ""))
+                            if 0 < val < price:
+                                coupon_discount = val
+                                coupon_description = badge_text.strip()
+                        except ValueError:
+                            pass
+                    # e.g. "Sepette %10 İndirim"
+                    if coupon_discount is None:
+                        m_pct = re.search(r"(?:sepette|kupon)?[^\d]*%\s*(\d{1,2})", badge_text, re.I) or re.search(r"(\d{1,2})\s*%\s*(?:indirim|kupon)", badge_text, re.I)
+                        if m_pct:
+                            try:
+                                pct = float(m_pct.group(1))
+                                if 0 < pct <= 50:
+                                    coupon_discount = round(price * (pct / 100.0), 2)
+                                    coupon_description = f"Sepette %{int(pct)} İndirim"
+                            except ValueError:
+                                pass
+
                 products.append(
                     ParsedProduct(
                         url=canonical_url,
@@ -312,6 +340,8 @@ class HepsiburadaScraper(BaseScraper):
                         campaign_price=None,
                         campaign_name=None,
                         is_in_stock=is_in_stock,
+                        coupon_discount=coupon_discount,
+                        coupon_description=coupon_description,
                     )
                 )
             except Exception as e:
@@ -329,16 +359,16 @@ class HepsiburadaScraper(BaseScraper):
         if not html:
             return None
 
-        # Method 1: Embedded JSON productState (Authoritative & accurate)
+        # Method 1: Embedded JSON productState / initialState (Authoritative & accurate)
         soup = BeautifulSoup(html, "html.parser")
         for script in soup.find_all("script"):
             text = script.string or ""
-            if '"productState"' in text:
+            if '"productState"' in text or '"product"' in text:
                 try:
                     m = re.search(r'(\{.*"productState".*\})', text, re.DOTALL)
                     raw_json = m.group(1) if m else text.strip()
                     data = json.loads(raw_json)
-                    prod = data.get("productState", {}).get("product", {})
+                    prod = data.get("productState", {}).get("product", {}) or data.get("product", {})
                     title = prod.get("name")
                     if not title:
                         continue
@@ -375,6 +405,30 @@ class HepsiburadaScraper(BaseScraper):
                                     merchant_name = m_el.get_text(strip=True)
                             seller = merchant_name.strip() if merchant_name else None
 
+                            # Extract coupons from JSON or DOM
+                            c_disc = None
+                            c_desc = None
+                            coupons = prod.get("claimableCoupons") or prod.get("coupons") or []
+                            if isinstance(coupons, list) and coupons:
+                                c0 = coupons[0]
+                                if isinstance(c0, dict):
+                                    amt = float(c0.get("discountAmount") or c0.get("amount") or 0)
+                                    if amt > 0:
+                                        c_disc = amt
+                                        c_desc = str(c0.get("name") or f"{amt:.0f} TL Kupon")
+
+                            if c_disc is None:
+                                c_elem = soup.select_one("[class*='coupon'], [data-test-id*='coupon']")
+                                if c_elem:
+                                    c_txt = c_elem.get_text(" ", strip=True)
+                                    m_tl = re.search(r"(\d{1,3}(?:\.\d{3})*|\d+)\s*TL\s*(?:indirim|kupon)?", c_txt, re.I)
+                                    if m_tl:
+                                        try:
+                                            c_disc = float(m_tl.group(1).replace(".", ""))
+                                            c_desc = c_txt.strip()
+                                        except ValueError:
+                                            pass
+
                             return ParsedProduct(
                                 url=url,
                                 title=full_title,
@@ -383,6 +437,8 @@ class HepsiburadaScraper(BaseScraper):
                                 campaign_name=None,
                                 is_in_stock=is_stock,
                                 seller=seller,
+                                coupon_discount=c_disc,
+                                coupon_description=c_desc,
                             )
                 except Exception as e:
                     logger.debug(f"Hepsiburada JSON parse error: {e}")

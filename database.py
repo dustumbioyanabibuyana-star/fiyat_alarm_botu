@@ -105,7 +105,9 @@ class Database:
                     first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     last_checked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     is_muted INTEGER NOT NULL DEFAULT 0,
-                    seller TEXT DEFAULT '' 
+                    seller TEXT DEFAULT '',
+                    coupon_discount REAL DEFAULT 0.0,
+                    coupon_description TEXT DEFAULT ''
                 );
             """)
 
@@ -137,6 +139,10 @@ class Database:
                 cursor.execute("ALTER TABLE products ADD COLUMN is_muted INTEGER NOT NULL DEFAULT 0;")
             if "seller" not in cols:
                 cursor.execute("ALTER TABLE products ADD COLUMN seller TEXT DEFAULT '';")
+            if "coupon_discount" not in cols:
+                cursor.execute("ALTER TABLE products ADD COLUMN coupon_discount REAL DEFAULT 0.0;")
+            if "coupon_description" not in cols:
+                cursor.execute("ALTER TABLE products ADD COLUMN coupon_description TEXT DEFAULT '';")
 
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_url ON products(url);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_product_id ON price_history(product_id);")
@@ -208,6 +214,8 @@ class Database:
         is_in_stock: bool = True,
         category: str = "",
         seller: Optional[str] = None,
+        coupon_discount: Optional[float] = None,
+        coupon_description: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], bool, bool]:
         """
         Inserts or updates product data.
@@ -216,11 +224,13 @@ class Database:
         Returns:
             Tuple[product_dict, is_new_product, is_price_drop]
         """
-        effective_price = (
+        base_price = (
             campaign_price
             if (campaign_price is not None and campaign_price > 0)
             else normal_price
         )
+        c_disc_val = float(coupon_discount) if (coupon_discount is not None and coupon_discount > 0) else 0.0
+        effective_price = max(0.0, base_price - c_disc_val) if base_price > 0 else 0.0
         now_str = datetime.now().isoformat()
         stock_int = 1 if is_in_stock else 0
 
@@ -240,12 +250,14 @@ class Database:
                     INSERT INTO products (
                         url, store, seller, title, category,
                         current_price, normal_price, campaign_price, campaign_name,
-                        lowest_price, is_in_stock, first_seen_at, last_checked_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        lowest_price, is_in_stock, first_seen_at, last_checked_at,
+                        coupon_discount, coupon_description
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     url, store, seller or "", title, category,
                     current_price, normal_price, campaign_price, campaign_name,
-                    lowest_price, stock_int, now_str, now_str
+                    lowest_price, stock_int, now_str, now_str,
+                    c_disc_val, coupon_description or ""
                 ))
                 product_id = cursor.lastrowid
 
@@ -298,13 +310,16 @@ class Database:
                         lowest_price = ?,
                         is_in_stock = ?,
                         last_checked_at = ?,
-                        seller = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE seller END
+                        seller = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE seller END,
+                        coupon_discount = ?,
+                        coupon_description = ?
                     WHERE id = ?
                 """, (
                     title, store, prod_category,
                     saved_current_price, normal_price, campaign_price, campaign_name,
                     new_lowest_price, stock_int, now_str,
                     seller, seller, seller,
+                    c_disc_val, coupon_description or "",
                     product_id
                 ))
 
