@@ -43,6 +43,7 @@ if __package__:
     from .scrapers.gaming_gen import GamingGenScraper
     from .scrapers.tebilon import TebilonScraper
     from .scrapers.sinerji import SinerjiScraper
+    from .scrapers.hepsiburada import HepsiburadaScraper
 else:
     from database import Database
     from notifier import TelegramNotifier
@@ -58,6 +59,7 @@ else:
     from scrapers.gaming_gen import GamingGenScraper
     from scrapers.tebilon import TebilonScraper
     from scrapers.sinerji import SinerjiScraper
+    from scrapers.hepsiburada import HepsiburadaScraper
 
 logger = logging.getLogger("fiyat_alarm_botu.main")
 
@@ -393,6 +395,7 @@ class PriceTrackerEngine:
         self.gaming_gen_scraper = GamingGenScraper()
         self.tebilon_scraper = TebilonScraper()
         self.sinerji_scraper = SinerjiScraper()
+        self.hepsiburada_scraper = HepsiburadaScraper()
 
         # Notifier initialization
         if notifier is not None:
@@ -545,6 +548,8 @@ class PriceTrackerEngine:
             return self.tebilon_scraper
         if "sinerji.gen.tr" in url_lower:
             return self.sinerji_scraper
+        if "hepsiburada.com" in url_lower:
+            return self.hepsiburada_scraper
         return self.vatan_scraper
 
     def _load_config(self, config_path: str) -> None:
@@ -1095,6 +1100,8 @@ class PriceTrackerEngine:
             return "Tebilon"
         if "sinerji" in u:
             return "Sinerji"
+        if "hepsiburada" in u:
+            return "Hepsiburada"
         return "Vatan"
 
     def is_target_due(self, item: Any) -> bool:
@@ -1300,6 +1307,8 @@ class PriceTrackerEngine:
                 return 3
             if "sinerji" in d:
                 return 3
+            if "hepsiburada" in d:
+                return 4
             return max_concurrency_per_domain
 
         self.current_cycle += 1
