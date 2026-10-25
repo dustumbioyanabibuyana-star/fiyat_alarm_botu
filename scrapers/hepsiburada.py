@@ -170,7 +170,10 @@ class HepsiburadaScraper(BaseScraper):
         if not cards:
             cards = soup.select("[class*='productListContent']")
 
-        is_monitor_cat = any(term in category.lower() for term in ["monitör", "monitor"])
+        is_monitor_page = (
+            any(term in category.lower() for term in ["monitör", "monitor"])
+            or "monitorler" in html[:3000].lower()
+        )
 
         for card in cards:
             try:
@@ -246,7 +249,12 @@ class HepsiburadaScraper(BaseScraper):
                 # 5. Anti-Marketplace Anomaly Filter:
                 # Dropshippers and dead marketplace listings set placeholder prices like 149.999 TL / 999.999 TL for monitors.
                 # Never accept monitor listings above 100,000 TL as requested.
-                if is_monitor_cat and price > 100000.0:
+                is_monitor_card = (
+                    is_monitor_page
+                    or "monitor" in canonical_url.lower()
+                    or any(term in title.lower() for term in ["monitör", "monitor"])
+                )
+                if is_monitor_card and price > 100000.0:
                     logger.debug(f"[Pazar Yeri Anomalisi Filtrelendi] {title}: {price:,.2f} TL (100.000 TL tavan sınırı aşıldı).")
                     continue
 

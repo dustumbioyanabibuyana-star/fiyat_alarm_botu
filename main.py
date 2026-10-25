@@ -761,18 +761,7 @@ class PriceTrackerEngine:
 
         self._cycle_seen_prices[parsed.url] = parsed.effective_price
 
-        if "teknosa.com" in url_lower:
-            store_name = "Teknosa"
-        elif "mediamarkt.com" in url_lower:
-            store_name = "MediaMarkt"
-        elif "amazon.com" in url_lower:
-            store_name = "Amazon"
-        elif "incehesap.com" in url_lower:
-            store_name = "İncehesap"
-        elif "itopya.com" in url_lower:
-            store_name = "İtopya"
-        else:
-            store_name = "Vatan Bilgisayar"
+        store_name = self.get_store_label(parsed.url)
 
         # Live Product Detail Verification Gate (Anti-Phantom / Anti-Stale Gate)
         # If an existing product is encountered on a category card with a candidate price drop,
