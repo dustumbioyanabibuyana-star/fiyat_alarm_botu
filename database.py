@@ -178,6 +178,14 @@ class Database:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def update_last_checked(self, url: str) -> None:
+        """Updates last_checked_at timestamp for a product without modifying price or history."""
+        now_str = datetime.now().isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE products SET last_checked_at = ? WHERE url = ?", (now_str, url))
+            conn.commit()
+
     def get_all_products(self) -> List[Dict[str, Any]]:
         """Returns all products in database."""
         with self._get_connection() as conn:

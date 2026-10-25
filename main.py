@@ -769,6 +769,100 @@ class PriceTrackerEngine:
         else:
             store_name = "Vatan Bilgisayar"
 
+        # Live Product Detail Verification Gate (Anti-Phantom / Anti-Stale Gate)
+        # If an existing product is encountered on a category card with a candidate price drop,
+        # DO NOT mutate the database or record price_history until we verify against the live detail page!
+        if (
+            not self.is_baseline_run
+            and not is_detail_page
+            and old_prod is not None
+            and old_price is not None
+            and old_price > 0
+            and parsed.effective_price > 0
+            and parsed.effective_price < old_price
+        ):
+            # 1. Skip if this exact card price was already checked and confirmed stale/phantom
+            if hasattr(self, "_stale_card_cache") and self._stale_card_cache.get(parsed.url) == parsed.effective_price:
+                self.db.update_last_checked(parsed.url)
+                stats["scanned_products"] += 1
+                return
+
+            # 2. Verify with live product detail page
+            verified_prod = None
+            try:
+                active_scraper = self.get_scraper_for_url(parsed.url)
+                if hasattr(active_scraper, "parse_product_page"):
+                    detail_html = active_scraper.fetch_html(parsed.url)
+                    if detail_html:
+                        verified_prod = active_scraper.parse_product_page(detail_html, url=parsed.url)
+            except Exception as e:
+                logger.warning(
+                    f"[DOĞRULANAMADI / BİLDİRİM İPTAL EDİLDİ] {parsed.title}: "
+                    f"Canlı ürün sayfası doğrulanamadı ({e}). Hatalı alarmı önlemek için bildirim iptal edildi."
+                )
+                self.db.update_last_checked(parsed.url)
+                stats["scanned_products"] += 1
+                return
+
+            if not verified_prod:
+                logger.warning(
+                    f"[DOĞRULANAMADI / BİLDİRİM İPTAL EDİLDİ] {parsed.title}: "
+                    f"Canlı ürün detay sayfası doğrulanamadı. Hatalı alarmı önlemek için bildirim iptal edildi."
+                )
+                self.db.update_last_checked(parsed.url)
+                stats["scanned_products"] += 1
+                return
+
+            # Check A: Live page is out of stock
+            if not verified_prod.is_in_stock:
+                if hasattr(self, "_stale_card_cache"):
+                    self._stale_card_cache[parsed.url] = parsed.effective_price
+                logger.warning(
+                    f"[STOKTA YOK / İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
+                    f"Kategori kartı indirim dedi ancak canlı ürün sayfası stokta yok. Bildirim iptal edildi."
+                )
+                self.db.upsert_product(
+                    url=parsed.url,
+                    title=verified_prod.title or parsed.title,
+                    store=store_name,
+                    normal_price=verified_prod.normal_price,
+                    campaign_price=verified_prod.campaign_price,
+                    campaign_name=verified_prod.campaign_name,
+                    is_in_stock=False,
+                    category=prod_category,
+                )
+                stats["scanned_products"] += 1
+                return
+
+            # Check B: Live page price is higher than category card price (Phantom/Stale card price)
+            if verified_prod.effective_price > parsed.effective_price:
+                if hasattr(self, "_stale_card_cache"):
+                    self._stale_card_cache[parsed.url] = parsed.effective_price
+                logger.warning(
+                    f"[SAHTE/GECİKMİŞ İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
+                    f"Kategori kartı {parsed.effective_price:,.2f} TL dedi ancak canlı ürün sayfası "
+                    f"{verified_prod.effective_price:,.2f} TL. Bildirim iptal edildi."
+                )
+                self.db.upsert_product(
+                    url=parsed.url,
+                    title=verified_prod.title or parsed.title,
+                    store=store_name,
+                    normal_price=verified_prod.normal_price,
+                    campaign_price=verified_prod.campaign_price,
+                    campaign_name=verified_prod.campaign_name,
+                    is_in_stock=verified_prod.is_in_stock,
+                    category=prod_category,
+                )
+                stats["scanned_products"] += 1
+                return
+
+            # Check C: Verified price confirms the drop!
+            if not verified_prod.campaign_name and parsed.campaign_name:
+                verified_prod.campaign_name = parsed.campaign_name
+                if not verified_prod.campaign_price and parsed.campaign_price:
+                    verified_prod.campaign_price = parsed.campaign_price
+            parsed = verified_prod
+
         updated_row, is_new, is_price_drop = self.db.upsert_product(
             url=parsed.url,
             title=parsed.title,
@@ -891,68 +985,6 @@ class PriceTrackerEngine:
                     )
 
                     if is_qualified:
-                        # Live Product Detail Verification (Anti-Phantom / Anti-Stale Gate)
-                        # Before firing an alert, verify against the live product page to ensure
-                        # the category card wasn't serving a stale cache or price inversion.
-                        if not self.is_baseline_run and not is_detail_page:
-                            # Skip repeated detail verification if this exact card price was already checked and rejected
-                            if hasattr(self, "_stale_card_cache") and self._stale_card_cache.get(parsed.url) == new_price:
-                                return
-
-                            try:
-                                active_scraper = self.get_scraper_for_url(parsed.url)
-                                if hasattr(active_scraper, "parse_product_page"):
-                                    detail_html = active_scraper.fetch_html(parsed.url)
-                                    if detail_html:
-                                        verified_prod = active_scraper.parse_product_page(detail_html, url=parsed.url)
-                                        if verified_prod:
-                                            if not verified_prod.is_in_stock:
-                                                if hasattr(self, "_stale_card_cache"):
-                                                    self._stale_card_cache[parsed.url] = new_price
-                                                logger.warning(
-                                                    f"[STOKTA YOK / İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
-                                                    f"Kategori kartı indirim dedi ancak canlı ürün sayfası stokta yok. Bildirim iptal edildi."
-                                                )
-                                                self.db.upsert_product(
-                                                    url=parsed.url,
-                                                    title=verified_prod.title or parsed.title,
-                                                    store=store_name,
-                                                    normal_price=verified_prod.normal_price,
-                                                    campaign_price=verified_prod.campaign_price,
-                                                    campaign_name=verified_prod.campaign_name,
-                                                    is_in_stock=False,
-                                                    category=prod_category,
-                                                )
-                                                return
-
-                                            if verified_prod.effective_price > 0:
-                                                if verified_prod.effective_price > new_price:
-                                                    if hasattr(self, "_stale_card_cache"):
-                                                        self._stale_card_cache[parsed.url] = new_price
-                                                    logger.warning(
-                                                        f"[SAHTE/GECİKMİŞ İNDİRİM İPTAL EDİLDİ] {parsed.title}: "
-                                                        f"Kategori kartı {new_price:,.2f} TL dedi ancak canlı ürün sayfası "
-                                                        f"{verified_prod.effective_price:,.2f} TL. Bildirim iptal edildi."
-                                                    )
-                                                    # Update DB to the true live price to correct the stale category data
-                                                    self.db.upsert_product(
-                                                        url=parsed.url,
-                                                        title=verified_prod.title or parsed.title,
-                                                        store=store_name,
-                                                        normal_price=verified_prod.normal_price,
-                                                        campaign_price=verified_prod.campaign_price,
-                                                        campaign_name=verified_prod.campaign_name,
-                                                        is_in_stock=verified_prod.is_in_stock,
-                                                        category=prod_category,
-                                                    )
-                                                    return
-                                                elif verified_prod.effective_price < new_price:
-                                                    new_price = verified_prod.effective_price
-                                                    saving_tl = old_price - new_price
-                                                    discount_pct = (saving_tl / old_price * 100.0) if old_price > 0 else 0.0
-                            except Exception as e:
-                                logger.debug(f"Canlı ürün doğrulama hatası ({parsed.url}): {e}")
-
                         is_lowest = (old_lowest is None or old_lowest <= 0) or (new_price <= old_lowest)
                         self.ui.log_price_drop(
                             title=parsed.title,
