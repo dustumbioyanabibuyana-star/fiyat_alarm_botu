@@ -1550,6 +1550,11 @@ class PriceTrackerEngine:
             if not url:
                 return
 
+            url_lower = url.lower()
+            if any(p in url_lower for p in ["/s?", "sayfa=", "?filtreler=", "-fiyatlari/"]) or url_lower.endswith("/s"):
+                logger.warning(f"Kategori/Arama linki 'products' altında tespit edildi ve atlandı: {url}")
+                return
+
             domain = _get_domain(url)
             sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(_get_domain_limit(domain)))
             store_label = self.get_store_label(url)

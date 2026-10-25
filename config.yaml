@@ -51,11 +51,11 @@ target_alerts:
     max_price: 25000
     label: "RTX 5060 / 5060 Ti Avı"
   - keyword: "7800x3d"
-    min_price: 6000
+    min_price: 0
     max_price: 15750
     label: "7800X3D Avı (Sadece İşlemci)"
   - keyword: "9800x3d"
-    min_price: 10000
+    min_price: 0
     max_price: 22000
     label: "9800X3D Avı (Sadece İşlemci)"
 
@@ -440,6 +440,22 @@ categories:
   - url: "https://www.hepsiburada.com/bellek-ramler-c-47?filtreler=kullanimtipi:DDR5;uyumlusistemler:PC&sayfa=17"
     category: "RAM Bellek"
 
+  # Hepsiburada - AMD İşlemciler
+  - url: "https://www.hepsiburada.com/islemciler-c-46?filtreler=islemciserisi:Ryzen%E2%82%AC207"
+    category: "İşlemci"
+
+  # Amazon Türkiye - Ryzen 7 7800X3D & 9800X3D Arama
+  - url: "https://www.amazon.com.tr/s?k=ryzen+7+7800x3d"
+    category: "İşlemci"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?k=ryzen+7+9800x3d"
+    category: "İşlemci"
+    discovery: true
+
+  # İncehesap - İşlemciler
+  - url: "https://www.incehesap.com/islemci-fiyatlari/"
+    category: "İşlemci"
+
 # Doğrudan Ürün Linkleri (İşlemciler, Özel Monitörler, Özel Sistemler, Özel RAM'ler)
 products:
 
@@ -538,18 +554,3 @@ products:
     notify_restock: true # Sadece bu ürün stoğa girdiğinde bildirim gönder
 
 
-  # Hepsiburada - AMD İşlemciler
-  - url: "https://www.hepsiburada.com/islemciler-c-46?filtreler=islemciserisi:Ryzen%E2%82%AC207"
-    category: "İşlemci"
-
-  # Amazon Türkiye - Ryzen 7 7800X3D & 9800X3D Arama
-  - url: "https://www.amazon.com.tr/s?k=ryzen+7+7800x3d"
-    category: "İşlemci"
-    discovery: true
-  - url: "https://www.amazon.com.tr/s?k=ryzen+7+9800x3d"
-    category: "İşlemci"
-    discovery: true
-
-  # İncehesap - İşlemciler
-  - url: "https://www.incehesap.com/islemci-fiyatlari/"
-    category: "İşlemci"

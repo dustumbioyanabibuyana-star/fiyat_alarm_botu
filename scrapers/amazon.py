@@ -107,6 +107,8 @@ class AmazonScraper(BaseScraper):
         if asin_match:
             return f"https://www.amazon.com.tr/dp/{asin_match.group(1)}"
         parsed = urlparse(url)
+        if parsed.path == "/s" or parsed.query:
+            return url
         return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
 
     def fetch_html(self, url: str, headers: Optional[dict] = None) -> str:
@@ -180,7 +182,13 @@ class AmazonScraper(BaseScraper):
         Scopes strictly to #ppd (Product Page Detail) to prevent recommendation carousels,
         sponsored ads, and related product cards from bleeding false prices into the primary item.
         """
-        if not html:
+        if not html or not url:
+            return None
+
+        # Search / category listing URLs (/s, /s?, /b/, /browse/) must NEVER be parsed as a single product
+        parsed_u = urlparse(url)
+        path_lower = parsed_u.path.lower()
+        if path_lower == "/s" or path_lower.startswith("/s/") or "/s?" in url or not re.search(r"/(?:dp|product|gp/product)/[A-Z0-9]{10}", url):
             return None
 
         soup = BeautifulSoup(html, "html.parser")
