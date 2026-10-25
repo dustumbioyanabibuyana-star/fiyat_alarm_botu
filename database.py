@@ -522,3 +522,18 @@ class Database:
                     "url": row["url"],
                 })
             return results
+
+    def get_all_stores(self) -> List[str]:
+        """Returns distinct store names recorded in the database."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT DISTINCT store FROM products WHERE store IS NOT NULL AND store != '' ORDER BY store ASC")
+            return [row["store"] for row in cursor.fetchall()]
+
+    def get_category_counts(self) -> Dict[str, int]:
+        """Returns count of products per category."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT category, COUNT(id) as cnt FROM products WHERE category IS NOT NULL AND category != '' GROUP BY category ORDER BY cnt DESC")
+            return {row["category"]: row["cnt"] for row in cursor.fetchall()}
+

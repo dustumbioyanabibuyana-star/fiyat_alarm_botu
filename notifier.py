@@ -531,13 +531,39 @@ class TelegramNotifier:
         interval_min = interval_seconds // 60 if interval_seconds >= 60 else interval_seconds
         unit_str = f"{interval_min} dakika" if interval_seconds >= 60 else f"{interval_seconds} saniye"
         if not stores:
-            stores = ["Vatan", "MediaMarkt", "Amazon", "Teknosa", "İncehesap", "İtopya"]
+            stores = ["Vatan Bilgisayar", "MediaMarkt", "Amazon", "Teknosa", "İncehesap", "İtopya", "Hepsiburada"]
         stores_str = ", ".join(stores)
         message = (
             "🟢 <b>FİYAT ALARM BOTU BAŞLATILDI!</b>\n\n"
-            f"📊 <b>Takip Edilen:</b> {product_count} Ürün\n"
-            f"🏪 <b>Mağazalar:</b> {stores_str}\n"
+            f"📊 <b>Takip Edilen:</b> {product_count:,} Ürün\n"
+            f"🏪 <b>Mağazalar ({len(stores)}):</b> {stores_str}\n"
             f"⏱️ <b>Tarama Aralığı:</b> {unit_str}\n"
             "🛡️ <b>Durum:</b> Arka planda aktif olarak çalışıyor."
         )
+        return self.send_message(message, parse_mode="HTML")
+
+    def send_catalog_update(
+        self,
+        new_count: int,
+        total_count: int,
+        stores: List[str],
+        category_breakdown: Optional[Dict[str, int]] = None,
+    ) -> bool:
+        """Sends an informative Telegram update when new products/stores are added to the catalog."""
+        stores_str = ", ".join(stores)
+        breakdown_str = ""
+        if category_breakdown:
+            items = [f"  • {cat}: {count} ürün" for cat, count in category_breakdown.items() if count > 0]
+            if items:
+                breakdown_str = "\n" + "\n".join(items)
+
+        message = (
+            "🔄 <b>KATALOG GÜNCELLENDİ / YENİ ÜRÜNLER EKLENDİ</b>\n\n"
+            f"➕ <b>Yeni Eklenen:</b> +{new_count:,} Ürün\n"
+            f"📊 <b>Toplam Takip Edilen:</b> {total_count:,} Ürün\n"
+            f"🏪 <b>Aktif Mağazalar ({len(stores)}):</b> {stores_str}\n"
+        )
+        if breakdown_str:
+            message += f"📂 <b>Kategori Dağılımı:</b>{breakdown_str}\n"
+        message += "\n🛡️ <i>Tüm yeni ürünlerin taban fiyatları kaydedildi, anlık indirim takibi devrede.</i>"
         return self.send_message(message, parse_mode="HTML")

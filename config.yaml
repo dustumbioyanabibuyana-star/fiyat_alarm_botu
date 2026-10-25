@@ -21,6 +21,7 @@ settings:
   min_discount_tl: 1000       # Minimum bildirim tetikleme indirim tutarı (TL - Öneri B)
   min_discount_percent: 5.0   # Minimum bildirim tetikleme indirim oranı (% - Öneri B)
   notify_on_new_product: false # Yeni eklenen normal fiyatlı ürünlerde Telegram bildirimi gönderme (sessizce taban fiyat kaydet)
+  notify_on_catalog_update: true # Yeni mağaza veya toplu ürün eklendiğinde Telegram katalog özeti gönder
   request_timeout_seconds: 15 # İstek zaman aşımı
   jitter_min_seconds: 2.0     # Ban ve Cloudflare rate-limit önleme için güvenli gecikme
   jitter_max_seconds: 3.5     # Ban ve Cloudflare rate-limit önleme için güvenli gecikme

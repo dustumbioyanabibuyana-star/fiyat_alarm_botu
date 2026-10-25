@@ -124,6 +124,53 @@ class HepsiburadaScraper(BaseScraper):
 
         raise ConnectionError(f"Hepsiburada bağlantı / bot koruması devrede: {last_err or url}")
 
+    @staticmethod
+    def is_marketplace_anomaly_monitor(title: str, price: float) -> bool:
+        """
+        Differentiates between:
+          A. Legitimate ultra-premium flagship / reference monitors (ProArt, Apple XDR, Odyssey Ark, 4K OLED, 57" Dual UHD)
+          B. Fake/placeholder marketplace listings (e.g. 24" 1080p budget monitors listed at 150.000 TL to hold stock).
+        Rules:
+          1. Price <= 80.000 TL: Always valid (standard retail range).
+          2. Absolute absurd threshold: Any monitor > 350.000 TL is a phantom placeholder token (e.g. 499.999 TL / 999.999 TL).
+          3. Price between 80.000 TL and 350.000 TL:
+             - Allowed ONLY if title has genuine professional or flagship tier indicators:
+               'proart', 'oled', 'qd-oled', 'woled', 'mini led', 'miniled', 'apple', 'studio display',
+               'xdr', 'pro display', 'odyssey ark', 'neo g9', '57"', '49"', '55"', 'dual uhd', '7680x',
+               '5120x', '5k', '6k', '8k', 'eizo', 'colorpro', 'ultrasharp', 'rog swift', 'pg32', 'pg49',
+               'pa32', 'pa27', 'aw34', 'aw32', 'aw27'.
+             - Rejected if it is a budget / mid-range monitor (e.g. standard 1080p/2K, entry brands like
+               Gamebooster, Rampage, Turbox, Dragos, Izoly, Snopy, Everest, or no flagship keywords).
+        """
+        if price <= 80000.0:
+            return False
+
+        if price > 350000.0:
+            return True
+
+        title_lower = title.lower()
+
+        budget_brands = ["gamebooster", "rampage", "turbox", "dragos", "izoly", "snopy", "everest", "gamepower", "casper", "excalibur"]
+        if any(b in title_lower for b in budget_brands):
+            return True
+
+        flagship_markers = [
+            "proart", "qd-oled", "woled", "oled", "mini led", "miniled", "mini-led",
+            "apple", "studio display", "xdr", "pro display",
+            "odyssey ark", "neo g9", "57\"", "57 inç", "57 inc", "49\"", "49 inç", "49 inc", "55\"",
+            "dual uhd", "7680x", "5120x", "5k", "6k", "8k",
+            "eizo", "colorpro", "ultrasharp", "premiercolor",
+            "rog swift", "pg32", "pg49", "pa32", "pa27", "aw34", "aw32", "aw27",
+        ]
+        is_legitimate_flagship = any(marker in title_lower for marker in flagship_markers)
+
+        # Flagship models are genuine and must be tracked
+        if is_legitimate_flagship:
+            return False
+
+        # Non-flagship models above 80k TL are fake marketplace placeholders
+        return True
+
     def clean_price(self, price_str: str) -> float:
         """
         Parses a Turkish retail price string into float.
@@ -253,8 +300,8 @@ class HepsiburadaScraper(BaseScraper):
                     or "monitor" in canonical_url.lower()
                     or any(term in title.lower() for term in ["monitör", "monitor"])
                 )
-                if is_monitor_card and price > 100000.0:
-                    logger.debug(f"[Pazar Yeri Anomalisi Filtrelendi] {title}: {price:,.2f} TL (100.000 TL tavan sınırı aşıldı).")
+                if is_monitor_card and self.is_marketplace_anomaly_monitor(title, price):
+                    logger.debug(f"[Pazar Yeri Anomalisi Filtrelendi] {title}: {price:,.2f} TL (Sahte/placeholder pazar yeri ilanı elendi).")
                     continue
 
                 products.append(
@@ -312,9 +359,9 @@ class HepsiburadaScraper(BaseScraper):
                     if prices and isinstance(prices, list) and isinstance(prices[0], dict):
                         price_val = float(prices[0].get("value", 0))
                         if price_val > 0:
-                            # 100.000 TL upper bound safeguard for monitors
-                            if ("monitör" in full_title.lower() or "monitor" in full_title.lower()) and price_val > 100000.0:
-                                logger.warning(f"[Pazar Yeri Anomalisi] Monitör 100.000 TL sınırını aştı: {price_val} TL - {full_title}")
+                            # Spec-aware anomaly safeguard for monitors
+                            if ("monitör" in full_title.lower() or "monitor" in full_title.lower()) and self.is_marketplace_anomaly_monitor(full_title, price_val):
+                                logger.warning(f"[Pazar Yeri Anomalisi] Monitör sahte/placeholder fiyat elendi: {price_val} TL - {full_title}")
                                 return None
 
                             return ParsedProduct(
@@ -343,7 +390,7 @@ class HepsiburadaScraper(BaseScraper):
                         avail = offers.get("availability", "")
                         is_stock = "InStock" in avail
                         if title and price_val > 0:
-                            if ("monitör" in title.lower() or "monitor" in title.lower()) and price_val > 100000.0:
+                            if ("monitör" in title.lower() or "monitor" in title.lower()) and self.is_marketplace_anomaly_monitor(title, price_val):
                                 return None
                             return ParsedProduct(
                                 url=url,
@@ -381,7 +428,7 @@ class HepsiburadaScraper(BaseScraper):
         if price is None or price <= 0:
             return None
 
-        if ("monitör" in title.lower() or "monitor" in title.lower()) and price > 100000.0:
+        if ("monitör" in title.lower() or "monitor" in title.lower()) and self.is_marketplace_anomaly_monitor(title, price):
             return None
 
         is_stock = not bool(soup.find(string=re.compile(r"(Tükendi|Stokta Yok|Bu ürün geçici olarak temin edilememektedir)", re.I)))

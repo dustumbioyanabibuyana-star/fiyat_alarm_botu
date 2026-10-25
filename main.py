@@ -126,6 +126,10 @@ class ColoredConsoleFormatter(logging.Formatter):
         "[Teknosa]": MAGENTA,
         "[İncehesap]": BLUE,
         "[İtopya]": GREEN,
+        "[Hepsiburada]": YELLOW,
+        "[Gaming.gen.tr]": MAGENTA,
+        "[Tebilon]": CYAN,
+        "[Sinerji]": BLUE,
     }
 
     def __init__(self, use_color: bool = True) -> None:
@@ -214,6 +218,10 @@ class ConsoleDashboard:
         "Teknosa": MAGENTA,
         "İncehesap": BLUE,
         "İtopya": GREEN,
+        "Hepsiburada": YELLOW,
+        "Gaming.gen.tr": MAGENTA,
+        "Tebilon": CYAN,
+        "Sinerji": BLUE,
     }
 
     def __init__(self, is_interactive: Optional[bool] = None) -> None:
@@ -527,6 +535,59 @@ class PriceTrackerEngine:
         except Exception:
             return 0
 
+    def _get_configured_and_active_stores(self) -> List[str]:
+        """
+        Discovers all active and configured stores dynamically from:
+        1. Configured category URLs (config.yaml)
+        2. Configured direct product URLs (config.yaml)
+        3. Custom targets added via Telegram /ekle (Database)
+        4. Products currently stored in Database
+        """
+        stores = set()
+        for cat in getattr(self, "categories", []):
+            url = cat.get("url") if isinstance(cat, dict) else str(cat)
+            if url:
+                stores.add(self.get_store_label(url))
+
+        for prod in getattr(self, "products", []):
+            url = prod.get("url") if isinstance(prod, dict) else str(prod)
+            if url:
+                stores.add(self.get_store_label(url))
+
+        try:
+            custom_targets = self.db.get_custom_targets()
+            for ct in custom_targets:
+                if ct.get("url"):
+                    stores.add(self.get_store_label(ct["url"]))
+        except Exception:
+            pass
+
+        try:
+            if hasattr(self.db, "get_all_stores"):
+                for s in self.db.get_all_stores():
+                    stores.add(s)
+            else:
+                for p in self.db.get_all_products():
+                    s = p.get("store")
+                    if s:
+                        stores.add(s)
+        except Exception:
+            pass
+
+        clean_stores = set()
+        for s in stores:
+            if not s:
+                continue
+            if s == "Vatan Bilgisayar":
+                clean_stores.add("Vatan")
+            else:
+                clean_stores.add(s)
+
+        if not clean_stores:
+            clean_stores = {"Vatan", "MediaMarkt", "Amazon", "Teknosa", "İncehesap", "İtopya", "Hepsiburada"}
+
+        return sorted(list(clean_stores))
+
     def get_scraper_for_url(self, url: str) -> Any:
         """Routes a URL to its specialized store scraper."""
         if self.custom_scraper:
@@ -607,6 +668,7 @@ class PriceTrackerEngine:
         self.jitter_min = float(settings.get("jitter_min_seconds", 1.2))
         self.jitter_max = float(settings.get("jitter_max_seconds", 2.2))
         self.notify_on_new_product = bool(settings.get("notify_on_new_product", False))
+        self.notify_on_catalog_update = bool(settings.get("notify_on_catalog_update", False))
         self.notify_on_restock_categories = bool(settings.get("notify_on_restock_categories", False))
         self.discovery_cycle_interval = int(settings.get("discovery_cycle_interval", 4))
 
@@ -1228,6 +1290,18 @@ class PriceTrackerEngine:
             )
             self.is_baseline_run = False
 
+        if not was_baseline and getattr(self, "notify_on_catalog_update", False) and stats.get("new_products", 0) > 0 and self.notifier.is_configured():
+            try:
+                cat_counts = self.db.get_category_counts() if hasattr(self.db, "get_category_counts") else None
+                self.notifier.send_catalog_update(
+                    new_count=stats["new_products"],
+                    total_count=self._get_product_count(),
+                    stores=self._get_configured_and_active_stores(),
+                    category_breakdown=cat_counts,
+                )
+            except Exception as e:
+                logger.debug(f"Katalog güncelleme bildirimi gönderilemedi: {e}")
+
         elapsed = time.time() - cycle_start
         stats["duration_seconds"] = round(elapsed, 2)
         self.last_cycle_duration = elapsed
@@ -1425,6 +1499,18 @@ class PriceTrackerEngine:
             )
             self.is_baseline_run = False
 
+        if not was_baseline and getattr(self, "notify_on_catalog_update", False) and stats.get("new_products", 0) > 0 and self.notifier.is_configured():
+            try:
+                cat_counts = self.db.get_category_counts() if hasattr(self.db, "get_category_counts") else None
+                self.notifier.send_catalog_update(
+                    new_count=stats["new_products"],
+                    total_count=self._get_product_count(),
+                    stores=self._get_configured_and_active_stores(),
+                    category_breakdown=cat_counts,
+                )
+            except Exception as e:
+                logger.debug(f"Katalog güncelleme bildirimi gönderilemedi: {e}")
+
         elapsed = time.time() - cycle_start
         stats["duration_seconds"] = round(elapsed, 2)
         self.last_cycle_duration = elapsed
@@ -1526,15 +1612,7 @@ class PriceTrackerEngine:
 
         if self.notifier.is_configured():
             try:
-                active_stores = []
-                try:
-                    all_p = self.db.get_all_products()
-                    active_stores = sorted(list({p.get("store") for p in all_p if p.get("store")}))
-                except Exception:
-                    pass
-                if not active_stores:
-                    active_stores = ["Vatan", "MediaMarkt", "Amazon", "Teknosa", "İncehesap", "İtopya"]
-
+                active_stores = self._get_configured_and_active_stores()
                 self.notifier.send_startup_alert(
                     product_count=self._get_product_count(),
                     interval_seconds=self.interval_seconds,
