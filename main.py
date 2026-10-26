@@ -797,9 +797,8 @@ class PriceTrackerEngine:
     async def _apply_jitter_async(self) -> None:
         """Applies a non-blocking randomized micro-jitter pause between HTTP requests."""
         if self.jitter_max > 0:
-            # In async mode with multi-retailer interleaving and domain semaphores,
-            # a tight 0.15s - 0.40s micro-jitter prevents bursting without adding 3.5s dead stalls.
-            delay = random.uniform(min(0.15, self.jitter_min), min(0.40, self.jitter_max))
+            # Ultra-light micro-jitter (0.05s - 0.12s) prevents request bunching while maximizing throughput
+            delay = random.uniform(min(0.05, self.jitter_min), min(0.12, self.jitter_max))
             await asyncio.sleep(delay)
 
     def get_next_interval(self) -> int:
@@ -1245,22 +1244,23 @@ class PriceTrackerEngine:
         self._coupon_cursor_idx = (self._coupon_cursor_idx + len(batch)) % total
 
         updated_count = 0
-        for item in batch:
+
+        def _check_single_coupon_item(item: Dict[str, Any]) -> int:
             url = item["url"]
             try:
                 scraper = self.get_scraper_for_url(url)
                 if not hasattr(scraper, "parse_product_page"):
-                    continue
+                    return 0
                 html = scraper.fetch_html(url)
                 if not html:
-                    continue
+                    return 0
                 parsed = scraper.parse_product_page(html, url=url)
                 if not parsed:
-                    continue
+                    return 0
 
                 if any(kw in item["title"].lower() for kw in ["7800x3d", "9800x3d"]):
                     if not is_pure_cpu(parsed.title or item["title"]):
-                        continue
+                        return 0
 
                 if parsed.coupon_discount and parsed.coupon_discount > 0:
                     updated_row, is_new, is_price_drop = self.db.upsert_product(
@@ -1276,7 +1276,6 @@ class PriceTrackerEngine:
                         coupon_discount=parsed.coupon_discount,
                         coupon_description=parsed.coupon_description,
                     )
-                    updated_count += 1
                     if is_price_drop:
                         logger.info(
                             f"🎟️ [KUPON YAKALANDI] {item['title']}: "
@@ -1287,9 +1286,15 @@ class PriceTrackerEngine:
                             old_price=item["current_price"],
                             new_price=parsed.effective_price,
                         )
+                    return 1
             except Exception as e:
                 logger.debug(f"Kupon arka plan kontrol hatası ({url}): {e}")
-                continue
+            return 0
+
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+            results = list(executor.map(_check_single_coupon_item, batch))
+            updated_count = sum(results)
 
         return updated_count
 
@@ -1485,22 +1490,22 @@ class PriceTrackerEngine:
 
         def _get_domain_limit(d: str) -> int:
             if "amazon" in d:
-                return 3
-            if "incehesap" in d:
-                return 6
-            if "vatan" in d:
-                return 6
-            if "mediamarkt" in d:
                 return 4
-            if "gaming.gen.tr" in d:
-                return 3
-            if "tebilon" in d:
-                return 3
-            if "sinerji" in d:
-                return 3
-            if "hepsiburada" in d:
+            if "incehesap" in d:
+                return 8
+            if "vatan" in d:
+                return 8
+            if "mediamarkt" in d:
                 return 6
-            return max_concurrency_per_domain
+            if "gaming.gen.tr" in d:
+                return 4
+            if "tebilon" in d:
+                return 4
+            if "sinerji" in d:
+                return 4
+            if "hepsiburada" in d:
+                return 10
+            return max(8, max_concurrency_per_domain)
 
         self.current_cycle += 1
         active_categories = [c for c in self.categories if self.is_target_due(c)]
@@ -1644,16 +1649,16 @@ class PriceTrackerEngine:
             except Exception as e:
                 logger.debug(f"Katalog güncelleme bildirimi gönderilemedi: {e}")
 
+        elapsed = time.time() - cycle_start
+        stats["duration_seconds"] = round(elapsed, 2)
+        self.last_cycle_duration = elapsed
+        self.ui.last_duration = elapsed
+
         if not was_baseline:
             try:
                 await asyncio.to_thread(self.inspect_priority_coupons, 15)
             except Exception as e:
                 logger.debug(f"Kupon arka plan kontrol hatası: {e}")
-
-        elapsed = time.time() - cycle_start
-        stats["duration_seconds"] = round(elapsed, 2)
-        self.last_cycle_duration = elapsed
-        self.ui.last_duration = elapsed
 
         try:
             with open("durum.txt", "w", encoding="utf-8") as f:
