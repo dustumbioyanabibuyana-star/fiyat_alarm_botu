@@ -1494,7 +1494,7 @@ class PriceTrackerEngine:
         cached_product_count = len(self._product_cache)
 
         from concurrent.futures import ThreadPoolExecutor
-        executor = ThreadPoolExecutor(max_workers=48, thread_name_prefix="ScraperWorker")
+        executor = ThreadPoolExecutor(max_workers=64, thread_name_prefix="ScraperWorker")
         loop = asyncio.get_running_loop()
 
         domain_semaphores: Dict[str, asyncio.Semaphore] = {}
@@ -1506,23 +1506,25 @@ class PriceTrackerEngine:
                 return "other"
 
         def _get_domain_limit(d: str) -> int:
-            if "amazon" in d:
-                return 6
-            if "incehesap" in d:
-                return 10
-            if "vatan" in d:
-                return 10
-            if "mediamarkt" in d:
-                return 8
-            if "gaming.gen.tr" in d:
-                return 4
-            if "tebilon" in d:
-                return 4
-            if "sinerji" in d:
-                return 4
             if "hepsiburada" in d:
-                return 12
-            return max(8, max_concurrency_per_domain)
+                return 6
+            if "amazon" in d:
+                return 3
+            if "incehesap" in d:
+                return 8
+            if "vatan" in d:
+                return 5
+            if "mediamarkt" in d:
+                return 6
+            if "itopya" in d:
+                return 5
+            if "gaming.gen.tr" in d:
+                return 5
+            if "tebilon" in d:
+                return 5
+            if "sinerji" in d:
+                return 5
+            return max(5, max_concurrency_per_domain)
 
         self.current_cycle += 1
         active_categories = [c for c in self.categories if self.is_target_due(c)]
@@ -1543,13 +1545,11 @@ class PriceTrackerEngine:
             store_label = self.get_store_label(url)
 
             try:
+                active_scraper = self.get_scraper_for_url(url)
                 async with sem:
-                    def _fetch():
-                        active_scraper = self.get_scraper_for_url(url)
-                        html = active_scraper.fetch_html(url)
-                        return active_scraper.parse_category_page(html)
+                    html = await loop.run_in_executor(executor, active_scraper.fetch_html, url)
 
-                    products = await loop.run_in_executor(executor, _fetch)
+                products = await loop.run_in_executor(executor, active_scraper.parse_category_page, html)
 
                 cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
                 stats["scanned_categories"] += 1
@@ -1562,8 +1562,11 @@ class PriceTrackerEngine:
                     )
             except Exception as e:
                 stats["errors"] += 1
-                if any(k in str(e).lower() for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
+                err_str = str(e).lower()
+                if any(k in err_str for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
                     self.ui.log_warning(f"[{store_label}] Site geçici koruma/Cloudflare modunda olduğu için atlandı: {category_name or url}")
+                elif any(k in err_str for k in ["nameresolutionerror", "getaddrinfo", "11002", "failed to resolve", "could not resolve host"]):
+                    self.ui.log_warning(f"[{store_label}] Geçici DNS/bağlantı yoğunluğu nedeniyle atlandı: {category_name or url}")
                 else:
                     self.ui.log_error(f"[{store_label}] Kategori taranırken hata oluştu ({url}): {e}")
             finally:
@@ -1594,13 +1597,14 @@ class PriceTrackerEngine:
             store_label = self.get_store_label(url)
 
             try:
+                active_scraper = self.get_scraper_for_url(url)
                 async with sem:
-                    def _fetch():
-                        active_scraper = self.get_scraper_for_url(url)
-                        html = active_scraper.fetch_html(url)
-                        return active_scraper.parse_product_page(html, url=url)
+                    html = await loop.run_in_executor(executor, active_scraper.fetch_html, url)
 
-                    prod = await loop.run_in_executor(executor, _fetch)
+                def _parse_prod():
+                    return active_scraper.parse_product_page(html, url=url) if html else None
+
+                prod = await loop.run_in_executor(executor, _parse_prod)
 
                 if prod:
                     self._process_product(
@@ -1612,8 +1616,11 @@ class PriceTrackerEngine:
                     )
             except Exception as e:
                 stats["errors"] += 1
-                if "bakım" in str(e).lower() or "403" in str(e).lower() or "503" in str(e).lower():
+                err_str = str(e).lower()
+                if any(k in err_str for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
                     self.ui.log_warning(f"[{store_label}] Ürün sayfası geçici koruma/503 modunda olduğu için atlandı: {category_name or url}")
+                elif any(k in err_str for k in ["nameresolutionerror", "getaddrinfo", "11002", "failed to resolve", "could not resolve host"]):
+                    self.ui.log_warning(f"[{store_label}] Geçici DNS/bağlantı yoğunluğu nedeniyle atlandı: {category_name or url}")
                 else:
                     self.ui.log_error(f"[{store_label}] Ürün sayfası taranırken hata oluştu ({url}): {e}")
             finally:

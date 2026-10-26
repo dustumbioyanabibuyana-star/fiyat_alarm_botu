@@ -29,17 +29,29 @@ settings:
 # Bu anahtar kelimeler ve tavan fiyatlar eşleştiğinde, ürün ister yeni eklensin ister eski olsun ANINDA bildirim gider!
 target_alerts:
   - keyword: "5090"
+    min_price: 0
     max_price: 250000
     label: "RTX 5090 Avı"
   - keyword: "5080"
+    min_price: 0
     max_price: 95000
     label: "RTX 5080 Avı"
   - keyword: "5070"
+    min_price: 0
     max_price: 45000
     label: "RTX 5070 Avı"
+  - keyword: "5060"
+    min_price: 0
+    max_price: 25000
+    label: "RTX 5060 / 5060 Ti Avı"
   - keyword: "7800x3d"
-    max_price: 13500
+    min_price: 0
+    max_price: 15750
     label: "7800X3D Avı"
+  - keyword: "9800x3d"
+    min_price: 0
+    max_price: 22000
+    label: "9800X3D Avı"
 
 # Kategori / Sayfalama Linkleri
 categories:

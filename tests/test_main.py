@@ -741,6 +741,7 @@ class TestResilienceAndScheduler:
             return {"scanned_categories": 1, "scanned_products": 0, "price_drops": 0, "new_products": 0, "restocks": 0, "errors": 0}
 
         with patch.object(engine, "run_cycle", side_effect=fake_run_cycle), \
+             patch.object(engine.notifier, "send_startup_alert"), \
              patch("time.sleep") as mock_sleep:
 
             engine.run_forever(max_cycles=3)

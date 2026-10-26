@@ -1,5 +1,5 @@
 import pytest
-from scrapers.base import ParsedProduct, is_pure_cpu
+from scrapers.base import ParsedProduct, is_pure_cpu, is_accessory_for_category
 
 
 def test_parsed_product_effective_price_without_coupon():
@@ -61,3 +61,18 @@ def test_is_pure_cpu_rejects_coolers_and_accessories():
     assert is_pure_cpu("Thermalright Peerless Assassin 7800X3D Uyumlu Sıvı Soğutucu", "7800x3d") is False
     assert is_pure_cpu("DeepCool 7800X3D CPU Cooler Kule Tipi İşlemci Soğutucu", "7800x3d") is False
     assert is_pure_cpu("AM5 7800X3D Thermal Paste Termal Macun", "7800x3d") is False
+
+
+def test_is_pure_cpu_rejects_books_and_reading_materials():
+    book_title = "BEYOND THE SPECS: The Ultimate Guide to Choosing the Right CPU AMD Ryzen 7 7800X3D and the Intel Core i5-14600K"
+    assert is_pure_cpu(book_title, "7800x3d") is False
+    assert is_pure_cpu("Ryzen 7 7800X3D Donanım Rehberi ve El Kitabı Paperback Edition", "7800x3d") is False
+    assert is_pure_cpu("Kindle E-Book: Optimizing 9800X3D Curve Optimizer Manual", "9800x3d") is False
+
+
+def test_is_accessory_rejects_books_in_hardware_categories():
+    book_title = "BEYOND THE SPECS: The Ultimate Guide to Choosing the Right CPU AMD Ryzen 7 7800X3D and the Intel Core i5-14600K"
+    assert is_accessory_for_category(book_title, "İşlemci") is True
+    assert is_accessory_for_category(book_title, "Ekran Kartı") is True
+    assert is_accessory_for_category(book_title, "") is True
+

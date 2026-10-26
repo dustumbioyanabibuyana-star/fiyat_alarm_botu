@@ -123,24 +123,30 @@ class AmazonScraper(BaseScraper):
             return resp.text
 
         last_err = None
-        for attempt in range(len(self.PROFILES)):
+        max_attempts = 2
+        for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=25, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=15, verify=False)
                 
                 # Check for Amazon anti-bot response
                 if resp.status_code == 503 or "validateCaptcha" in resp.text:
                     self._rotate_profile()
-                    time.sleep(1.5 * (attempt + 1))
-                    continue
+                    if attempt < max_attempts - 1:
+                        time.sleep(0.6)
+                        continue
+                    raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {url}")
 
                 resp.raise_for_status()
                 # Preserve session for cookie & connection reuse!
                 return resp.text
+            except ConnectionError:
+                raise
             except Exception as e:
                 last_err = e
                 self._rotate_profile()
-                time.sleep(1.5 * (attempt + 1))
+                if attempt < max_attempts - 1:
+                    time.sleep(0.6)
 
         raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {last_err or url}")
 
@@ -406,11 +412,15 @@ class AmazonScraper(BaseScraper):
             if not title:
                 continue
 
-            # Skip accessories masquerading in hardware categories
+            # Skip accessories and universal junk masquerading in hardware categories
             t_lower = title.lower()
+            if is_accessory_for_category(title, ""):
+                continue
             if ("rtx" in t_lower or "rx " in t_lower or "geforce" in t_lower) and is_accessory_for_category(title, "Ekran Kartı"):
                 continue
             if "ddr5" in t_lower and is_accessory_for_category(title, "RAM Bellek"):
+                continue
+            if ("ryzen" in t_lower or "intel" in t_lower or "cpu" in t_lower or "işlemci" in t_lower or "islemci" in t_lower) and is_accessory_for_category(title, "İşlemci"):
                 continue
 
             link_el = card.select_one("h2 a") or card.select_one("a.a-link-normal[href*='/dp/']")

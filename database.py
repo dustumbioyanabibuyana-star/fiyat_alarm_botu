@@ -55,6 +55,10 @@ class Database:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA busy_timeout = 30000;")
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA cache_size = -64000;")
+        conn.execute("PRAGMA temp_store = MEMORY;")
         return conn
 
     def _recover_malformed_db(self) -> None:
@@ -272,9 +276,32 @@ class Database:
                 is_new_product = False
                 old_current_price = existing["current_price"]
                 old_lowest_price = existing["lowest_price"]
+                old_stock = existing["is_in_stock"]
                 product_id = existing["id"]
 
                 has_valid_price = bool(effective_price is not None and effective_price > 0)
+
+                # Ultra-fast path for completely unchanged products (99% of catalog in polling)
+                is_unchanged = (
+                    has_valid_price
+                    and old_current_price == effective_price
+                    and old_stock == stock_int
+                    and existing["normal_price"] == normal_price
+                    and existing["campaign_price"] == campaign_price
+                    and existing["campaign_name"] == campaign_name
+                    and (seller is None or existing["seller"] == seller)
+                    and (existing["coupon_discount"] or 0.0) == c_disc_val
+                )
+                if is_unchanged:
+                    cursor.execute(
+                        "UPDATE products SET last_checked_at = ? WHERE id = ?",
+                        (now_str, product_id)
+                    )
+                    conn.commit()
+                    updated_row = dict(existing)
+                    updated_row["last_checked_at"] = now_str
+                    return (updated_row, False, False)
+
                 if has_valid_price:
                     is_price_drop = bool(
                         old_current_price is not None

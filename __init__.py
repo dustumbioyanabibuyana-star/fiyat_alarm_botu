@@ -1,14 +1,25 @@
 """Fiyat Alarm Botu package."""
 
-from .database import Database
-from .main import PriceTrackerEngine
-from .notifier import TelegramNotifier
-from .setup_telegram import (
-    poll_for_chat_id,
-    run_wizard,
-    update_config_yaml,
-    validate_bot_token,
-)
+if __package__:
+    from .database import Database
+    from .main import PriceTrackerEngine
+    from .notifier import TelegramNotifier
+    from .setup_telegram import (
+        poll_for_chat_id,
+        run_wizard,
+        update_config_yaml,
+        validate_bot_token,
+    )
+else:
+    from database import Database
+    from main import PriceTrackerEngine
+    from notifier import TelegramNotifier
+    from setup_telegram import (
+        poll_for_chat_id,
+        run_wizard,
+        update_config_yaml,
+        validate_bot_token,
+    )
 
 __all__ = [
     "Database",

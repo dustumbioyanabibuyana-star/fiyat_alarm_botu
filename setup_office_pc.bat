@@ -78,7 +78,7 @@ if %errorlevel% neq 0 (
 
 echo.
 echo [*] Dogrulama testi yapiliyor...
-"%PY_CMD%" -c "import yaml, requests, bs4, colorama, curl_cffi, matplotlib; print('[OK] Tum gerekli kutuphaneler basariyla calisiyor!')"
+"%PY_CMD%" -c "import yaml, requests, bs4, colorama, curl_cffi, matplotlib, fastapi, uvicorn, jinja2, httpx; print('[OK] Tum gerekli kutuphaneler basariyla calisiyor!')"
 
 echo.
 echo ========================================================

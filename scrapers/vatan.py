@@ -71,6 +71,7 @@ class VatanScraper(BaseScraper):
                 raise
             except Exception as e:
                 last_err = e
+                time.sleep(0.4 * attempt)
                 try:
                     resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15, verify=False)
                     if resp.status_code == 403 or "Bakımdayız" in resp.text:

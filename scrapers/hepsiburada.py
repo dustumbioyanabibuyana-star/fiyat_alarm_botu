@@ -105,22 +105,28 @@ class HepsiburadaScraper(BaseScraper):
             return resp.text
 
         last_err = None
-        for attempt in range(len(self.PROFILES)):
+        max_attempts = 2
+        for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=25, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=15, verify=False)
 
                 if resp.status_code in [403, 503] or "validateCaptcha" in resp.text:
                     self._rotate_profile()
-                    time.sleep(1.5 * (attempt + 1))
-                    continue
+                    if attempt < max_attempts - 1:
+                        time.sleep(0.6)
+                        continue
+                    raise ConnectionError(f"Hepsiburada Cloudflare / bot koruması (HTTP {resp.status_code})")
 
                 resp.raise_for_status()
                 return resp.text
+            except ConnectionError:
+                raise
             except Exception as e:
                 last_err = e
                 self._rotate_profile()
-                time.sleep(1.5 * (attempt + 1))
+                if attempt < max_attempts - 1:
+                    time.sleep(0.6)
 
         raise ConnectionError(f"Hepsiburada bağlantı / bot koruması devrede: {last_err or url}")
 

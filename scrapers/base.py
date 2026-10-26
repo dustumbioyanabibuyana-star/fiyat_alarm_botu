@@ -34,7 +34,11 @@ def is_accessory_for_category(title: str, category: str) -> bool:
         "oyuncu masası", "gaming desk", "sehpa", "tişört", "t-shirt", "sweatshirt",
         "bardak", "termos", "kupa", "anahtarlık", "figür", "peluş", "bileklik",
         "sırt çantası", "laptop çantası", "mousepad", "mouse pad",
-        "kulaklık standı", "kablo tutucu", "bilek desteği", "temizlik kiti"
+        "kulaklık standı", "kablo tutucu", "bilek desteği", "temizlik kiti",
+        "kitap", "book", "guide", "rehber", "kılavuz", "kilavuz", "el kitabı",
+        "paperback", "hardcover", "kindle", "cilt", "dergi", "magazine", "manual",
+        "yayınları", "yayinlari", "paperback edition", "kindle edition", "hardcover edition", "author", "yazar", "sayfa", "isbn",
+        "broşür", "brosur", "poster", "sticker", "çıkartma", "cikartma"
     ]
     for kw in universal_junk_keywords:
         if re.search(r"(?:^|[^\w])" + re.escape(kw) + r"(?:[^\w]|$)", t_lower):
@@ -109,7 +113,10 @@ def is_pure_cpu(title: str, target_keyword: str = "") -> bool:
         "hava soğutma", "işlemci soğutucu", "cpu cooler", "liquid cooler",
         "cooler master", "thermalright", "corsair", "deepcool", "nzxt", "arctic",
         "fan", "kasa", "case", "anakart", "motherboard", "bundle", "set",
-        "termal macun", "thermal paste", "braket", "bracket", "montaj"
+        "termal macun", "thermal paste", "braket", "bracket", "montaj",
+        "kitap", "book", "guide", "rehber", "kılavuz", "kilavuz", "el kitabı",
+        "paperback", "hardcover", "kindle", "cilt", "dergi", "magazine", "manual",
+        "yayınları", "yayinlari", "poster", "sticker", "beyond the specs"
     ]
     for junk in cpu_junk_keywords:
         if re.search(r"(?:^|[^\w])" + re.escape(junk) + r"(?:[^\w]|$)", t_lower):

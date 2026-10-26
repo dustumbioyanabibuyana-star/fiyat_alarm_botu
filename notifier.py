@@ -294,60 +294,36 @@ class TelegramNotifier:
 
         header_lines: List[str] = []
         if is_glitch:
-            header_lines.append("🚨🚨🚨 <b>[OLASI FİYAT HATASI / ACİL KUPON İHTİMALİ]</b> 🚨🚨🚨")
+            header_lines.append("🚨 <b>[OLASI FİYAT HATASI / ACİL KUPON İHTİMALİ]</b>")
             header_lines.append("⚡ <b>YÜKSEK İNDİRİM ORANI TESPİT EDİLDİ</b>")
         elif tier == 3:
-            header_lines = [
-                "🚨🚨🚨 <b>[FİYAT HATASI / GLITCH]</b> 🚨🚨🚨",
-                "⚡ <b>YÜKSEK İNDİRİM ORANI TESPİT EDİLDİ</b>",
-            ]
-            if discount_pct >= 50.0:
-                header_lines.append("⚠️ <b>%50+ DEV İNDİRİM: FİYAT HATASI İHTİMALİ YÜKSEK!</b>")
+            header_lines.append("🚨 <b>[FİYAT HATASI / GLITCH]</b>")
+            header_lines.append("⚡ <b>YÜKSEK İNDİRİM ORANI TESPİT EDİLDİ</b>")
         elif tier == 2:
             if is_night_campaign:
-                header_lines = [
-                    f"🔥 <b>GECEYE ÖZEL SICAK FIRSAT! (%{discount_pct:.1f} İndirim)</b>"
-                ]
+                header_lines.append(f"🔥 <b>GECEYE ÖZEL SICAK FIRSAT! (%{discount_pct:.1f})</b>")
             else:
-                header_lines = [
-                    f"🔥 <b>SICAK FIRSAT YAKALANDI! (%{discount_pct:.1f} İndirim)</b>"
-                ]
-
-        if is_all_time_low:
-            header_lines.append("🔥 <b>TÜM ZAMANLARIN EN DİP FİYATI (ATL)</b>")
+                header_lines.append(f"🔥 <b>SICAK FIRSAT (%{discount_pct:.1f})</b>")
 
         if is_vip:
             header_lines.insert(0, "🎯 <b>[ÖNCELİKLİ TAKİP / VIP ÜRÜN]</b>")
 
+        if is_all_time_low:
+            header_lines.append("🔥 <b>TÜM ZAMANLARIN EN DİP FİYATI (ATL)</b>")
+
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
         badge_str = f" • {campaign_badge}" if campaign_badge else ""
 
-        if is_glitch or tier == 3:
-            price_section = (
-                f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
-                f"💥 <b>YENİ FİYAT:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
-                f"💰 <b>NAKİT KAZANÇ:</b> <b>{self.format_price(saving_tl)}!</b>"
-            )
-        elif tier == 2:
-            price_section = (
-                f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
-                f"🔥 <b>Yeni Fiyat:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
-                f"💰 <b>Net Kazanç:</b> <b>{self.format_price(saving_tl)}</b>"
-            )
-        else:
-            price_section = (
-                f"❌ <b>Eski Fiyat:</b> <s>{self.format_price(old_price)}</s>\n"
-                f"💳 <b>Yeni Fiyat:</b> <b>{self.format_price(new_price)}</b> (%{discount_pct:.1f} İndirim)\n"
-                f"💰 <b>Tasarruf:</b> <b>{self.format_price(saving_tl)}</b>"
-            )
+        price_section = (
+            f"❌ <b>Eski:</b> <s>{self.format_price(old_price)}</s>\n"
+            f"🔥 <b>Yeni:</b> <b>{self.format_price(new_price)}</b> (-{self.format_price(saving_tl)}, %{discount_pct:.1f})"
+        )
 
         if info.get("coupon_discount") and info["coupon_discount"] > 0:
             c_val = info["coupon_discount"]
             c_desc = info.get("coupon_description") or "Kupon İndirimi"
             price_section += (
-                f"\n🎟️ <b>KUPON FIRSATI:</b> -{self.format_price(c_val)}"
-                f"\n🏷️ <b>Kupon Detayı:</b> <i>{html.escape(c_desc)}</i>"
-                f"\n🔥 <b>Kuponlu Net Fiyat:</b> <b>{self.format_price(new_price)}</b>"
+                f"\n🎟️ <b>KUPON:</b> -{self.format_price(c_val)} ({html.escape(c_desc)})"
             )
 
         header_prefix = ("\n".join(header_lines) + "\n\n") if header_lines else ""
@@ -387,8 +363,15 @@ class TelegramNotifier:
             message += f"\n\n⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı | Piyasa medyanı: <b>{med}</b>"
 
         if cross_store_matches:
-            market_parts = [f"{m['store']}: {self.format_price(m['price'])}" for m in cross_store_matches]
-            message += f"\n\n💡 <b>Piyasa:</b> " + " | ".join(market_parts)
+            # Filter out crazy dropshipper/marketplace outliers (e.g. >1.35x of baseline price)
+            bench = old_price if old_price > 0 else new_price
+            valid_matches = [
+                m for m in cross_store_matches
+                if isinstance(m, dict) and "price" in m and (bench <= 0 or m["price"] <= bench * 1.35)
+            ]
+            if valid_matches:
+                market_parts = [f"{m['store']}: {self.format_price(m['price'])}" for m in valid_matches]
+                message += f"\n\n💡 <b>Piyasa:</b> " + " | ".join(market_parts)
 
         return message
 

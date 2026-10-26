@@ -82,6 +82,9 @@ class ItopyaScraper(BaseScraper):
             try:
                 resp = self.session.get(url, headers=req_headers, timeout=25)
                 resp.raise_for_status()
+                # If a specific product page redirected to homepage, it's not the product page
+                if ("_u" in url or "_h" in url) and resp.url.rstrip("/") in ["https://www.itopya.com", "http://www.itopya.com"]:
+                    return ""
                 first_html = resp.text
                 break
             except Exception as e:
@@ -158,7 +161,7 @@ class ItopyaScraper(BaseScraper):
                 img_el = card.select_one("img[alt]")
                 if img_el and img_el.get("alt"):
                     title = img_el["alt"].strip()
-            if not title:
+            if not title or any(k in title.lower() for k in ["gaming ürünler ve bilgisayar", "itopya: gaming", "bilgisayar bileşenlerinin yeni dünyası"]):
                 continue
 
             # 3. Price & Stock extraction
@@ -209,18 +212,44 @@ class ItopyaScraper(BaseScraper):
         Parses single product detail page on Itopya.
         Extracts title, price, campaign price, and stock status.
         """
+        if not html:
+            return None
+
         soup = BeautifulSoup(html, "html.parser")
 
-        title_el = soup.select_one("h1, h2.eseoContainer, .product-title")
+        # Guard: Reject homepage if redirected or accidentally parsed
+        if soup.select_one(".main-banner-slider, .loading-hero-banner"):
+            return None
+
+        title_el = (
+            soup.select_one("h1.product-details-title")
+            or soup.select_one("h1.urunad")
+            or soup.select_one(".product-info h1")
+            or soup.select_one("h2.eseoContainer")
+            or soup.select_one(".product-title")
+            or soup.select_one("h1")
+        )
         if not title_el:
             return None
         title = title_el.get_text(strip=True)
+        if not title or any(k in title.lower() for k in ["gaming ürünler ve bilgisayar", "itopya: gaming", "bilgisayar bileşenlerinin yeni dünyası"]):
+            return None
 
         price_el = soup.select_one(
             ".product-details__sidebar_newprice, .product-details__sidebar_price, .product-price strong, .price"
         )
         price_str = price_el.get_text(strip=True) if price_el else ""
         current_price = self.clean_price(price_str)
+
+        # OEM package fallback (toplamFiyat in javascript or json-ld)
+        if current_price <= 0 and ("_h" in url or "oem" in url.lower()):
+            m = re.search(r'toplamFiyat\s*=\s*[\x27\x22]([\d.,]+)[\x27\x22]', html)
+            if m:
+                current_price = self.clean_price(m.group(1))
+            if current_price <= 0:
+                m_ld = re.search(r'\"price\"\s*:\s*\"([\d.,]+)\"', html)
+                if m_ld:
+                    current_price = self.clean_price(m_ld.group(1))
 
         old_price_el = soup.select_one(".old-price, strike, del, .first-price")
         old_price_str = old_price_el.get_text(strip=True) if old_price_el else ""

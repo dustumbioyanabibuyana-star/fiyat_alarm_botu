@@ -8,5 +8,10 @@ htmlcov/
 *.log
 bot.log
 durum.txt
+*.db
 *.db-shm
 *.db-wal
+price_tracker.db
+config.yaml
+.venv/
+.gemini/
