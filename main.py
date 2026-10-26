@@ -824,7 +824,11 @@ class PriceTrackerEngine:
         and triggers notifications according to threshold rules.
         """
         # Fetch previous record before upsert
-        old_prod = self.db.get_product_by_url(parsed.url)
+        old_prod = None
+        if hasattr(self, "_product_cache") and self._product_cache:
+            old_prod = self._product_cache.get(parsed.url)
+        if old_prod is None:
+            old_prod = self.db.get_product_by_url(parsed.url)
         old_price = float(old_prod["current_price"]) if old_prod else None
         old_lowest = float(old_prod["lowest_price"]) if old_prod else None
         old_stock = bool(old_prod["is_in_stock"]) if old_prod else None
@@ -955,6 +959,8 @@ class PriceTrackerEngine:
             coupon_discount=getattr(parsed, "coupon_discount", None),
             coupon_description=getattr(parsed, "coupon_description", None),
         )
+        if hasattr(self, "_product_cache") and self._product_cache is not None:
+            self._product_cache[parsed.url] = updated_row
         stats["scanned_products"] += 1
 
         # 0. Check User-Defined Target / Sniping Alerts
@@ -1479,8 +1485,19 @@ class PriceTrackerEngine:
         was_baseline = self.is_baseline_run
         self._cycle_seen_prices.clear()
 
+        # High-performance in-memory product cache for O(1) lookups
+        try:
+            all_prods = self.db.get_all_products()
+            self._product_cache = {p["url"]: dict(p) for p in all_prods}
+        except Exception:
+            self._product_cache = {}
+        cached_product_count = len(self._product_cache)
+
+        from concurrent.futures import ThreadPoolExecutor
+        executor = ThreadPoolExecutor(max_workers=48, thread_name_prefix="ScraperWorker")
+        loop = asyncio.get_running_loop()
+
         domain_semaphores: Dict[str, asyncio.Semaphore] = {}
-        db_lock = asyncio.Lock()
 
         def _get_domain(u: str) -> str:
             try:
@@ -1490,13 +1507,13 @@ class PriceTrackerEngine:
 
         def _get_domain_limit(d: str) -> int:
             if "amazon" in d:
-                return 4
-            if "incehesap" in d:
-                return 8
-            if "vatan" in d:
-                return 8
-            if "mediamarkt" in d:
                 return 6
+            if "incehesap" in d:
+                return 10
+            if "vatan" in d:
+                return 10
+            if "mediamarkt" in d:
+                return 8
             if "gaming.gen.tr" in d:
                 return 4
             if "tebilon" in d:
@@ -1504,7 +1521,7 @@ class PriceTrackerEngine:
             if "sinerji" in d:
                 return 4
             if "hepsiburada" in d:
-                return 10
+                return 12
             return max(8, max_concurrency_per_domain)
 
         self.current_cycle += 1
@@ -1515,7 +1532,7 @@ class PriceTrackerEngine:
         completed_targets = 0
 
         async def _scrape_category(cat_item: Any) -> None:
-            nonlocal completed_targets
+            nonlocal completed_targets, cached_product_count
             url = cat_item.get("url") if isinstance(cat_item, dict) else str(cat_item)
             category_name = cat_item.get("category", "") if isinstance(cat_item, dict) else ""
             if not url:
@@ -1532,39 +1549,35 @@ class PriceTrackerEngine:
                         html = active_scraper.fetch_html(url)
                         return active_scraper.parse_category_page(html)
 
-                    products = await asyncio.to_thread(_fetch)
+                    products = await loop.run_in_executor(executor, _fetch)
 
                 cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
-                async with db_lock:
-                    stats["scanned_categories"] += 1
-                    for prod in products:
-                        self._process_product(
-                            prod,
-                            category=category_name,
-                            stats=stats,
-                            notify_restock=cat_notify_restock,
-                        )
+                stats["scanned_categories"] += 1
+                for prod in products:
+                    self._process_product(
+                        prod,
+                        category=category_name,
+                        stats=stats,
+                        notify_restock=cat_notify_restock,
+                    )
             except Exception as e:
-                async with db_lock:
-                    stats["errors"] += 1
+                stats["errors"] += 1
                 if any(k in str(e).lower() for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
                     self.ui.log_warning(f"[{store_label}] Site geçici koruma/Cloudflare modunda olduğu için atlandı: {category_name or url}")
                 else:
                     self.ui.log_error(f"[{store_label}] Kategori taranırken hata oluştu ({url}): {e}")
             finally:
-                async with db_lock:
-                    completed_targets += 1
-                    self.ui.update_progress(
-                        store=store_label,
-                        target_name=category_name or "Genel Kategori",
-                        current=completed_targets,
-                        total=total_targets,
-                        product_count=self._get_product_count(),
-                    )
-                await self._apply_jitter_async()
+                completed_targets += 1
+                self.ui.update_progress(
+                    store=store_label,
+                    target_name=category_name or "Genel Kategori",
+                    current=completed_targets,
+                    total=total_targets,
+                    product_count=cached_product_count + stats.get("new_products", 0),
+                )
 
         async def _scrape_product(prod_item: Any) -> None:
-            nonlocal completed_targets
+            nonlocal completed_targets, cached_product_count
             url = prod_item.get("url") if isinstance(prod_item, dict) else str(prod_item)
             category_name = prod_item.get("category", "") if isinstance(prod_item, dict) else ""
             notify_restock = bool(prod_item.get("notify_restock", False)) if isinstance(prod_item, dict) else False
@@ -1587,35 +1600,31 @@ class PriceTrackerEngine:
                         html = active_scraper.fetch_html(url)
                         return active_scraper.parse_product_page(html, url=url)
 
-                    prod = await asyncio.to_thread(_fetch)
+                    prod = await loop.run_in_executor(executor, _fetch)
 
                 if prod:
-                    async with db_lock:
-                        self._process_product(
-                            prod,
-                            category=category_name,
-                            stats=stats,
-                            notify_restock=notify_restock,
-                            is_detail_page=True,
-                        )
+                    self._process_product(
+                        prod,
+                        category=category_name,
+                        stats=stats,
+                        notify_restock=notify_restock,
+                        is_detail_page=True,
+                    )
             except Exception as e:
-                async with db_lock:
-                    stats["errors"] += 1
+                stats["errors"] += 1
                 if "bakım" in str(e).lower() or "403" in str(e).lower() or "503" in str(e).lower():
                     self.ui.log_warning(f"[{store_label}] Ürün sayfası geçici koruma/503 modunda olduğu için atlandı: {category_name or url}")
                 else:
                     self.ui.log_error(f"[{store_label}] Ürün sayfası taranırken hata oluştu ({url}): {e}")
             finally:
-                async with db_lock:
-                    completed_targets += 1
-                    self.ui.update_progress(
-                        store=store_label,
-                        target_name=f"Özel: {category_name or 'Ürün'}",
-                        current=completed_targets,
-                        total=total_targets,
-                        product_count=self._get_product_count(),
-                    )
-                await self._apply_jitter_async()
+                completed_targets += 1
+                self.ui.update_progress(
+                    store=store_label,
+                    target_name=f"Özel: {category_name or 'Ürün'}",
+                    current=completed_targets,
+                    total=total_targets,
+                    product_count=cached_product_count + stats.get("new_products", 0),
+                )
 
         tasks = [
             asyncio.create_task(_scrape_category(c))
@@ -1625,8 +1634,11 @@ class PriceTrackerEngine:
             for p in interleaved_products
         ]
 
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            executor.shutdown(wait=False)
 
         self.ui.clear_progress()
 
@@ -1656,7 +1668,7 @@ class PriceTrackerEngine:
 
         if not was_baseline:
             try:
-                await asyncio.to_thread(self.inspect_priority_coupons, 15)
+                asyncio.create_task(asyncio.to_thread(self.inspect_priority_coupons, 15))
             except Exception as e:
                 logger.debug(f"Kupon arka plan kontrol hatası: {e}")
 

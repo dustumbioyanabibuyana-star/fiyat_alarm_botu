@@ -332,8 +332,26 @@ class Database:
 
             conn.commit()
 
-            cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
-            updated_row = dict(cursor.fetchone())
+            if existing is not None:
+                updated_row = dict(existing)
+                updated_row["title"] = title
+                updated_row["store"] = store
+                updated_row["category"] = prod_category
+                updated_row["current_price"] = saved_current_price
+                updated_row["normal_price"] = normal_price
+                updated_row["campaign_price"] = campaign_price
+                updated_row["campaign_name"] = campaign_name
+                updated_row["lowest_price"] = new_lowest_price
+                updated_row["is_in_stock"] = stock_int
+                updated_row["last_checked_at"] = now_str
+                if seller:
+                    updated_row["seller"] = seller
+                updated_row["coupon_discount"] = c_disc_val
+                updated_row["coupon_description"] = coupon_description or ""
+            else:
+                cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
+                row = cursor.fetchone()
+                updated_row = dict(row) if row else {}
 
         return (updated_row, is_new_product, is_price_drop)
 
