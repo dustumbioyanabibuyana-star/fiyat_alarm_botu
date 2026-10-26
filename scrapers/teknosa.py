@@ -58,7 +58,7 @@ class TeknosaScraper(BaseScraper):
         last_err = None
         for attempt in range(1, 4):
             try:
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=25, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
                 resp.raise_for_status()
                 return resp.text
             except Exception as e:

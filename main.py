@@ -1509,6 +1509,10 @@ class PriceTrackerEngine:
         def _get_session_for_domain(dom: str) -> Optional[Any]:
             if not have_curl_async or AsyncSession is None:
                 return None
+            # Retailers with strict single-IP connection limits / Akamai / Cloudflare WAF
+            # use proven thread-local sessions rather than shared multiplexed sockets.
+            if any(k in dom for k in ["incehesap", "mediamarkt", "teknosa", "itopya", "gaming.gen", "sinerji", "tebilon"]):
+                return None
             if dom not in domain_sessions:
                 try:
                     domain_sessions[dom] = AsyncSession(impersonate="chrome131", verify=False)

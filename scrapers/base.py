@@ -192,14 +192,10 @@ class BaseScraper(ABC):
 
     async def fetch_html_async(self, url: str, session: Optional[Any] = None, headers: Optional[dict] = None) -> str:
         """
-        Asynchronously fetches raw HTML string from a URL using curl_cffi AsyncSession.
-        Falls back to synchronous fetch_html in worker thread if session is not an AsyncSession or in mocked tests.
+        Asynchronously fetches raw HTML string from a URL.
+        Falls back to synchronous fetch_html in a worker thread so that retailer-specific anti-bot,
+        thread-local session handling, and profile rotation remain 100% active and uncorrupted.
         """
-        if session is not None and hasattr(session, "get") and not is_scraper_mocked(self):
-            req_headers = getattr(self, "get_headers", lambda h: {**self.DEFAULT_HEADERS, **(h or {})})(headers)
-            resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
-            resp.raise_for_status()
-            return resp.text
         return await asyncio.to_thread(self.fetch_html, url, headers=headers)
 
     @abstractmethod

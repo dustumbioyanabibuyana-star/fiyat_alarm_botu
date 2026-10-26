@@ -78,7 +78,7 @@ class IncehesapScraper(BaseScraper):
         last_err = None
         for attempt in range(1, 4):
             try:
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=25, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
                 if resp.status_code == 403 or "challenge-running" in resp.text:
                     next_profile = profiles[attempt % len(profiles)]
                     self.cffi_session = cffi_requests.Session(impersonate=next_profile)
