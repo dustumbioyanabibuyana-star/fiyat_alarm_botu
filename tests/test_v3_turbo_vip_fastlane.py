@@ -102,7 +102,7 @@ def test_run_cycle_async_uses_fetch_html_async(mock_engine):
     asyncio.run(_test())
 
 
-def test_deep_pagination_rotation(mock_engine):
+def test_all_pagination_pages_due_every_cycle(mock_engine):
     mock_engine.is_baseline_run = False
     mock_engine.discovery_cycle_interval = 4
 
@@ -112,24 +112,14 @@ def test_deep_pagination_rotation(mock_engine):
     p5 = {'url': 'https://www.hepsiburada.com/monitorler?sayfa=5'}
     p8 = {'url': 'https://www.hepsiburada.com/monitorler?sayfa=8'}
 
-    # Pages 1-3 run every cycle
+    # All regular pagination pages run every cycle (Option B)
     for cycle in range(1, 10):
         mock_engine.current_cycle = cycle
         assert mock_engine.is_target_due(p1) is True
         assert mock_engine.is_target_due(p3) is True
-
-    # Page 4 runs in cycle 1, 5, 9...
-    # Page 5 runs in cycle 2, 6, 10...
-    # Page 8 runs in cycle 1, 5, 9...
-    mock_engine.current_cycle = 1
-    assert mock_engine.is_target_due(p4) is True
-    assert mock_engine.is_target_due(p5) is False
-    assert mock_engine.is_target_due(p8) is True
-
-    mock_engine.current_cycle = 2
-    assert mock_engine.is_target_due(p4) is False
-    assert mock_engine.is_target_due(p5) is True
-    assert mock_engine.is_target_due(p8) is False
+        assert mock_engine.is_target_due(p4) is True
+        assert mock_engine.is_target_due(p5) is True
+        assert mock_engine.is_target_due(p8) is True
 
 
 def test_stale_card_cache_prevents_re_verification(mock_engine):

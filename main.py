@@ -306,6 +306,7 @@ class ConsoleDashboard:
         products: int,
         drops: int,
         errors: int,
+        total_db_products: Optional[int] = None,
     ) -> None:
         self.last_duration = elapsed
         self.clear_progress()
@@ -313,7 +314,10 @@ class ConsoleDashboard:
         logger.info(border)
         logger.info(f"✔ DÖNGÜ #{cycle_num} TAMAMLANDI")
         logger.info(f"⏱️  Tarama Süresi : {elapsed:.1f} saniye")
-        logger.info(f"📦  Taranan Ürün  : {products} adet")
+        if total_db_products is not None and total_db_products > 0:
+            logger.info(f"📦  Taranan Ürün  : {products} adet (Kayıtlı DB: {total_db_products} adet)")
+        else:
+            logger.info(f"📦  Taranan Ürün  : {products} adet")
         logger.info(f"💥  Fiyat Düşüşü  : {drops} adet")
         logger.info(f"⚠️  Hata Sayısı   : {errors} adet")
         logger.info(border)
@@ -1218,28 +1222,20 @@ class PriceTrackerEngine:
     def is_target_due(self, item: Any) -> bool:
         """
         Checks whether a target (category or discovery query) is due to run in the current cycle.
-        Direct product targets and core categories (page 1-3) run every cycle.
-        Deep pagination pages (page >= 4) and discovery items rotate across cycles to maintain blazing speed.
+        All categories (including all pagination pages) and direct products run every cycle.
+        Items explicitly marked with 'discovery: true' run periodically (e.g. every 4 cycles).
         """
         if not isinstance(item, dict):
             return True
         if self.is_baseline_run:
             return True
-
-        url = item.get("url", "")
-        m = re.search(r'(?:page|sayfa)[=-](\d+)', url, re.I)
-        page_num = int(m.group(1)) if m else 1
-
-        if page_num <= 3 and not item.get("discovery"):
-            return True
-
-        interval = int(item.get("cycle_interval") or self.discovery_cycle_interval or 4)
-        if interval <= 1:
-            return True
-
-        current = max(1, getattr(self, "current_cycle", 1))
-        slot = (page_num - 4) % interval if page_num >= 4 else 0
-        return ((current - 1) % interval) == slot
+        if item.get("discovery"):
+            interval = int(item.get("cycle_interval") or self.discovery_cycle_interval or 4)
+            if interval <= 1:
+                return True
+            current = max(1, getattr(self, "current_cycle", 1))
+            return ((current - 1) % interval) == 0
+        return True
 
 
     def inspect_priority_coupons(self, batch_size: int = 15) -> int:
@@ -1930,12 +1926,14 @@ class PriceTrackerEngine:
                 try:
                     stats = await self.run_cycle_async()
                     elapsed = time.time() - start_time
+                    db_count = self.db.get_product_count() if hasattr(self, "db") else None
                     self.ui.log_cycle_summary(
                         cycle_num=cycle_count,
                         elapsed=elapsed,
                         products=stats['scanned_products'],
                         drops=stats['price_drops'],
                         errors=stats['errors'],
+                        total_db_products=db_count,
                     )
                 except Exception as e:
                     logger.error(f"Döngü #{cycle_count} sırasında hata oluştu: {e}", exc_info=True)
@@ -2046,12 +2044,14 @@ class PriceTrackerEngine:
                 try:
                     stats = self.run_cycle()
                     elapsed = time.time() - start_time
+                    db_count = self.db.get_product_count() if hasattr(self, "db") else None
                     self.ui.log_cycle_summary(
                         cycle_num=cycle_count,
                         elapsed=elapsed,
                         products=stats['scanned_products'],
                         drops=stats['price_drops'],
                         errors=stats['errors'],
+                        total_db_products=db_count,
                     )
                 except Exception as e:
                     logger.error(f"Döngü #{cycle_count} sırasında hata oluştu: {e}", exc_info=True)
