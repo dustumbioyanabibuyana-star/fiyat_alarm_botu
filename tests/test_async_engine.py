@@ -204,6 +204,7 @@ def test_run_forever_async_stops_at_max_cycles(temp_async_config, temp_async_db)
 
     with (
         patch.object(engine, "run_cycle_async", side_effect=fake_async_cycle) as mock_async_cycle,
+        patch.object(engine, "run_vip_fastlane_async", return_value={"scanned": 0, "drops": 0, "errors": 0}),
         patch("asyncio.sleep"),
         patch("time.sleep"),
     ):

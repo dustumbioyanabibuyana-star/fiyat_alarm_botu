@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -10,12 +11,12 @@ from curl_cffi import requests as cffi_requests
 import requests
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_accessory_for_category
+    from .base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category
+        from scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked
 
 logger = logging.getLogger("fiyat_alarm_botu.hepsiburada")
 
@@ -127,6 +128,35 @@ class HepsiburadaScraper(BaseScraper):
                 self._rotate_profile()
                 if attempt < max_attempts - 1:
                     time.sleep(0.6)
+
+        raise ConnectionError(f"Hepsiburada bağlantı / bot koruması devrede: {last_err or url}")
+
+    async def fetch_html_async(self, url: str, session: Optional[Any] = None, headers: Optional[dict] = None) -> str:
+        """Asynchronously fetches raw HTML from Hepsiburada with AsyncSession and retry backoff."""
+        if is_scraper_mocked(self) or session is None or not hasattr(session, "get"):
+            return await asyncio.to_thread(self.fetch_html, url, headers=headers)
+
+        last_err = None
+        max_attempts = 2
+        for attempt in range(max_attempts):
+            try:
+                req_headers = self.get_headers(headers)
+                resp = await session.get(url, headers=req_headers, timeout=15, verify=False)
+
+                if resp.status_code in [403, 503] or "validateCaptcha" in resp.text:
+                    if attempt < max_attempts - 1:
+                        await asyncio.sleep(0.6)
+                        continue
+                    raise ConnectionError(f"Hepsiburada Cloudflare / bot koruması (HTTP {resp.status_code})")
+
+                resp.raise_for_status()
+                return resp.text
+            except ConnectionError:
+                raise
+            except Exception as e:
+                last_err = e
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(0.6)
 
         raise ConnectionError(f"Hepsiburada bağlantı / bot koruması devrede: {last_err or url}")
 

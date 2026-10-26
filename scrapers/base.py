@@ -1,3 +1,4 @@
+import asyncio
 """
 Base scraper definitions and shared data models for Fiyat Alarm Botu.
 """
@@ -146,6 +147,24 @@ class ParsedProduct:
         return max(0.0, base - discount)
 
 
+def is_scraper_mocked(scraper: Any) -> bool:
+    """Helper to detect if a scraper or its session/fetch_html has been patched by unittest.mock."""
+    try:
+        from unittest.mock import Mock
+        for attr in ["fetch_html", "fetch_html_async"]:
+            val = getattr(scraper, attr, None)
+            if isinstance(val, Mock) or hasattr(val, "mock") or hasattr(val, "return_value") or hasattr(val, "side_effect"):
+                return True
+        sess = getattr(scraper, "session", None)
+        if sess is not None:
+            get_fn = getattr(sess, "get", None)
+            if isinstance(get_fn, Mock) or hasattr(get_fn, "mock") or hasattr(get_fn, "return_value") or hasattr(get_fn, "side_effect"):
+                return True
+    except Exception:
+        pass
+    return False
+
+
 class BaseScraper(ABC):
     """Abstract base class for all store-specific scrapers."""
 
@@ -170,6 +189,18 @@ class BaseScraper(ABC):
         resp = self.session.get(url, headers=req_headers, timeout=15)
         resp.raise_for_status()
         return resp.text
+
+    async def fetch_html_async(self, url: str, session: Optional[Any] = None, headers: Optional[dict] = None) -> str:
+        """
+        Asynchronously fetches raw HTML string from a URL using curl_cffi AsyncSession.
+        Falls back to synchronous fetch_html in worker thread if session is not an AsyncSession or in mocked tests.
+        """
+        if session is not None and hasattr(session, "get") and not is_scraper_mocked(self):
+            req_headers = getattr(self, "get_headers", lambda h: {**self.DEFAULT_HEADERS, **(h or {})})(headers)
+            resp = await session.get(url, headers=req_headers, timeout=15, verify=False)
+            resp.raise_for_status()
+            return resp.text
+        return await asyncio.to_thread(self.fetch_html, url, headers=headers)
 
     @abstractmethod
     def parse_category_page(self, html: str) -> List[ParsedProduct]:

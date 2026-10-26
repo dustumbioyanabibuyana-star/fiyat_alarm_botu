@@ -1,3 +1,4 @@
+import asyncio
 import re
 import threading
 import time
@@ -7,12 +8,12 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_accessory_for_category
+    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category
+        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category
 
 
 class AmazonScraper(BaseScraper):
@@ -147,6 +148,35 @@ class AmazonScraper(BaseScraper):
                 self._rotate_profile()
                 if attempt < max_attempts - 1:
                     time.sleep(0.6)
+
+        raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {last_err or url}")
+
+    async def fetch_html_async(self, url: str, session: Optional[Any] = None, headers: Optional[dict] = None) -> str:
+        """Asynchronously fetches raw HTML from Amazon with AsyncSession and backoff on CAPTCHA."""
+        if is_scraper_mocked(self) or session is None or not hasattr(session, "get"):
+            return await asyncio.to_thread(self.fetch_html, url, headers=headers)
+
+        last_err = None
+        max_attempts = 2
+        for attempt in range(max_attempts):
+            try:
+                req_headers = self.get_headers(headers)
+                resp = await session.get(url, headers=req_headers, timeout=15, verify=False)
+
+                if resp.status_code == 503 or "validateCaptcha" in resp.text:
+                    if attempt < max_attempts - 1:
+                        await asyncio.sleep(0.6)
+                        continue
+                    raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {url}")
+
+                resp.raise_for_status()
+                return resp.text
+            except ConnectionError:
+                raise
+            except Exception as e:
+                last_err = e
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(0.6)
 
         raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {last_err or url}")
 

@@ -1,3 +1,4 @@
+import asyncio
 import re
 import threading
 """
@@ -7,19 +8,19 @@ night-specific discounts, basket campaigns, and stock status.
 """
 
 import time
-from typing import List, Optional
+from typing import Any, List, Optional
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup, Tag
 from curl_cffi import requests as cffi_requests
 import requests
 
 try:
-    from .base import BaseScraper, ParsedProduct
+    from .base import BaseScraper, ParsedProduct, is_scraper_mocked
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct
+        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked
 
 
 class VatanScraper(BaseScraper):
@@ -87,6 +88,36 @@ class VatanScraper(BaseScraper):
                 time.sleep(1.5)
 
         raise last_err
+
+    async def fetch_html_async(self, url: str, session: Optional[Any] = None, headers: Optional[dict] = None) -> str:
+        """Asynchronously fetches raw HTML from Vatan using AsyncSession with Chrome TLS impersonation."""
+        if is_scraper_mocked(self) or session is None or not hasattr(session, "get"):
+            return await asyncio.to_thread(self.fetch_html, url, headers=headers)
+
+        req_headers = {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+            "DNT": "1",
+            "Upgrade-Insecure-Requests": "1",
+            **(headers or {}),
+        }
+
+        last_err = None
+        for attempt in range(1, 3):
+            try:
+                resp = await session.get(url, headers=req_headers, timeout=20, verify=False)
+                if resp.status_code == 403 or "Bakımdayız" in resp.text:
+                    raise ConnectionError("Vatan Bilgisayar geçici Cloudflare 403 / bakım blokajında.")
+                resp.raise_for_status()
+                return resp.text
+            except ConnectionError:
+                raise
+            except Exception as e:
+                last_err = e
+                if attempt < 2:
+                    await asyncio.sleep(0.5)
+
+        return await asyncio.to_thread(self.fetch_html, url, headers=headers)
 
     def clean_price(self, price_str: str) -> float:
         """

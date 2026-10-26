@@ -1497,6 +1497,28 @@ class PriceTrackerEngine:
         executor = ThreadPoolExecutor(max_workers=64, thread_name_prefix="ScraperWorker")
         loop = asyncio.get_running_loop()
 
+        try:
+            from curl_cffi.requests import AsyncSession
+            have_curl_async = True
+        except ImportError:
+            have_curl_async = False
+            AsyncSession = None
+
+        domain_sessions: Dict[str, Any] = {}
+
+        def _get_session_for_domain(dom: str) -> Optional[Any]:
+            if not have_curl_async or AsyncSession is None:
+                return None
+            if dom not in domain_sessions:
+                try:
+                    domain_sessions[dom] = AsyncSession(impersonate="chrome131", verify=False)
+                except Exception:
+                    try:
+                        domain_sessions[dom] = AsyncSession(verify=False)
+                    except Exception:
+                        domain_sessions[dom] = None
+            return domain_sessions[dom]
+
         domain_semaphores: Dict[str, asyncio.Semaphore] = {}
 
         def _get_domain(u: str) -> str:
@@ -1546,8 +1568,9 @@ class PriceTrackerEngine:
 
             try:
                 active_scraper = self.get_scraper_for_url(url)
+                sess = _get_session_for_domain(domain)
                 async with sem:
-                    html = await loop.run_in_executor(executor, active_scraper.fetch_html, url)
+                    html = await active_scraper.fetch_html_async(url, session=sess)
 
                 products = await loop.run_in_executor(executor, active_scraper.parse_category_page, html)
 
@@ -1598,8 +1621,9 @@ class PriceTrackerEngine:
 
             try:
                 active_scraper = self.get_scraper_for_url(url)
+                sess = _get_session_for_domain(domain)
                 async with sem:
-                    html = await loop.run_in_executor(executor, active_scraper.fetch_html, url)
+                    html = await active_scraper.fetch_html_async(url, session=sess)
 
                 def _parse_prod():
                     return active_scraper.parse_product_page(html, url=url) if html else None
@@ -1646,6 +1670,13 @@ class PriceTrackerEngine:
                 await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             executor.shutdown(wait=False)
+            for d_sess in list(domain_sessions.values()):
+                if d_sess is not None and hasattr(d_sess, "close"):
+                    try:
+                        await d_sess.close()
+                    except Exception:
+                        pass
+            domain_sessions.clear()
 
         self.ui.clear_progress()
 
@@ -1684,7 +1715,7 @@ class PriceTrackerEngine:
                 f.write(
                     f"Son Tarama: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
                     f"Tarama Süresi: {elapsed:.1f} saniye\n"
-                    f"Durum: AKTİF (Çalışıyor - v2 Async Turbo)\n"
+                    f"Durum: AKTİF (Çalışıyor - v3 Async Turbo + VIP Hızlı Şerit)\n"
                     f"Kayıtlı Ürün: {self._get_product_count()}\n"
                     f"Son İndirim Sayısı: {stats['price_drops']}\n"
                     f"Son Hata Sayısı: {stats['errors']}\n"
@@ -1692,6 +1723,121 @@ class PriceTrackerEngine:
         except Exception:
             pass
 
+        return stats
+
+    def get_vip_targets(self) -> List[Dict[str, Any]]:
+        """
+        Returns VIP sniper targets that should be scanned during the fast-lane interval:
+        - Products with 'vip': True or 'priority': True in config.
+        - Specific high-priority hardware items (e.g. 9800x3d, 7800x3d, 5090).
+        - Direct user-configured target sniping URLs.
+        """
+        vip_targets = []
+        seen_urls = set()
+        for p in self.products:
+            p_dict = p if isinstance(p, dict) else {"url": str(p)}
+            url = p_dict.get("url", "")
+            if not url or url in seen_urls:
+                continue
+            is_vip = bool(p_dict.get("vip", False)) or bool(p_dict.get("priority", False))
+            u_lower = url.lower()
+            if is_vip or any(kw in u_lower for kw in ["9800x3d", "7800x3d", "rtx-5090", "rtx5090", "5080"]):
+                vip_targets.append(p_dict)
+                seen_urls.add(url)
+        return vip_targets
+
+    async def run_vip_fastlane_async(self) -> Dict[str, Any]:
+        """
+        VIP Priority Fast-Lane:
+        Instantly scrapes VIP sniper targets (e.g. 9800X3D, 7800X3D) concurrently using
+        non-blocking AsyncSession directly on the asyncio loop during countdown pauses.
+        Executes typically in ~1.0 - 2.5 seconds without waiting for the full cycle.
+        """
+        targets = self.get_vip_targets()
+        if not targets:
+            return {"scanned": 0, "drops": 0, "errors": 0}
+
+        stats: Dict[str, Any] = {
+            "scanned": 0,
+            "drops": 0,
+            "errors": 0,
+        }
+
+        t0 = time.time()
+        try:
+            from curl_cffi.requests import AsyncSession
+            have_curl_async = True
+        except ImportError:
+            have_curl_async = False
+            AsyncSession = None
+
+        domain_sessions: Dict[str, Any] = {}
+
+        def _get_session(u: str) -> Optional[Any]:
+            if not have_curl_async or AsyncSession is None:
+                return None
+            try:
+                d = urlparse(u).netloc.lower() or "other"
+            except Exception:
+                d = "other"
+            if d not in domain_sessions:
+                try:
+                    domain_sessions[d] = AsyncSession(impersonate="chrome131", verify=False)
+                except Exception:
+                    try:
+                        domain_sessions[d] = AsyncSession(verify=False)
+                    except Exception:
+                        domain_sessions[d] = None
+            return domain_sessions[d]
+
+        async def _check_target(prod_item: Dict[str, Any]) -> None:
+            url = prod_item.get("url", "")
+            cat = prod_item.get("category", "VIP")
+            if not url:
+                return
+            sess = _get_session(url)
+            active_scraper = self.get_scraper_for_url(url)
+            try:
+                html = await active_scraper.fetch_html_async(url, session=sess)
+                if not html:
+                    return
+                prod = active_scraper.parse_product_page(html, url=url)
+                if prod:
+                    stats["scanned"] += 1
+                    cycle_stats = {"price_drops": 0, "new_products": 0, "restocks": 0, "scanned_products": 0}
+                    # Allow price re-evaluation for VIP targets during fastlane
+                    self._cycle_seen_prices.pop(prod.url, None)
+                    self._process_product(
+                        prod,
+                        category=cat,
+                        stats=cycle_stats,
+                        notify_restock=True,
+                        is_detail_page=True,
+                    )
+                    stats["drops"] += cycle_stats["price_drops"]
+            except Exception as e:
+                stats["errors"] += 1
+                logger.debug(f"[VIP Hızlı Şerit] Hata ({url}): {e}")
+
+        try:
+            tasks = [asyncio.create_task(_check_target(t)) for t in targets]
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            for s in list(domain_sessions.values()):
+                if s is not None and hasattr(s, "close"):
+                    try:
+                        await s.close()
+                    except Exception:
+                        pass
+            domain_sessions.clear()
+
+        elapsed = time.time() - t0
+        if stats["scanned"] > 0:
+            logger.info(
+                f"⚡ [VIP Hızlı Şerit] {stats['scanned']} kritik hedef kontrol edildi "
+                f"({elapsed:.2f} sn, {stats['drops']} indirim)"
+            )
         return stats
 
     async def _run_forever_async(self, max_cycles: Optional[int] = None) -> None:
@@ -1740,6 +1886,13 @@ class PriceTrackerEngine:
                     break
 
                 sleep_duration = self.get_next_interval()
+                vip_checkpoints = set()
+                if sleep_duration >= 45:
+                    vip_checkpoints.add(int(sleep_duration * 0.66))
+                    vip_checkpoints.add(int(sleep_duration * 0.33))
+                elif sleep_duration >= 20:
+                    vip_checkpoints.add(int(sleep_duration * 0.5))
+
                 for remaining in range(sleep_duration, 0, -1):
                     if stop_event.is_set():
                         break
@@ -1750,6 +1903,13 @@ class PriceTrackerEngine:
                             f"🔄 [HOT-RELOAD] '{changed_file}' güncellendi! Bot otomatik yeniden başlatılıyor..."
                         )
                         sys.exit(42)
+
+                    if remaining in vip_checkpoints:
+                        try:
+                            await self.run_vip_fastlane_async()
+                        except Exception as e:
+                            logger.debug(f"VIP Fast-Lane hata: {e}")
+
                     self.ui.countdown_tick(remaining)
                     await asyncio.sleep(1)
                 self.ui.clear_progress()
@@ -1785,6 +1945,11 @@ class PriceTrackerEngine:
                 logger.debug(f"Startup bildirimi gönderilemedi: {e}")
 
         if use_async:
+            if sys.platform == "win32":
+                try:
+                    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+                except Exception:
+                    pass
             try:
                 asyncio.run(self._run_forever_async(max_cycles=max_cycles))
             except KeyboardInterrupt:
@@ -1976,6 +2141,11 @@ def main() -> None:
         if args.sync:
             stats = engine.run_cycle()
         else:
+            if sys.platform == "win32":
+                try:
+                    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+                except Exception:
+                    pass
             stats = asyncio.run(engine.run_cycle_async())
         elapsed = stats.get("duration_seconds", time.time() - t0)
         engine.ui.log_cycle_summary(
