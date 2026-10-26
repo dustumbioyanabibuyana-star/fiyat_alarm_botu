@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import time
@@ -881,6 +882,8 @@ class PriceTrackerEngine:
                     f"[DOĞRULANAMADI / BİLDİRİM İPTAL EDİLDİ] {parsed.title}: "
                     f"Canlı ürün sayfası doğrulanamadı ({e}). Hatalı alarmı önlemek için bildirim iptal edildi."
                 )
+                if hasattr(self, "_stale_card_cache"):
+                    self._stale_card_cache[parsed.url] = parsed.effective_price
                 self.db.update_last_checked(parsed.url)
                 stats["scanned_products"] += 1
                 return
@@ -890,6 +893,8 @@ class PriceTrackerEngine:
                     f"[DOĞRULANAMADI / BİLDİRİM İPTAL EDİLDİ] {parsed.title}: "
                     f"Canlı ürün detay sayfası doğrulanamadı. Hatalı alarmı önlemek için bildirim iptal edildi."
                 )
+                if hasattr(self, "_stale_card_cache"):
+                    self._stale_card_cache[parsed.url] = parsed.effective_price
                 self.db.update_last_checked(parsed.url)
                 stats["scanned_products"] += 1
                 return
@@ -1209,18 +1214,28 @@ class PriceTrackerEngine:
     def is_target_due(self, item: Any) -> bool:
         """
         Checks whether a target (category or discovery query) is due to run in the current cycle.
-        Direct product targets and regular categories run every cycle.
-        Items marked with 'discovery: true' run periodically (e.g. every 4 cycles) to discover new products.
+        Direct product targets and core categories (page 1-3) run every cycle.
+        Deep pagination pages (page >= 4) and discovery items rotate across cycles to maintain blazing speed.
         """
         if not isinstance(item, dict):
             return True
-        if item.get("discovery"):
-            interval = int(item.get("cycle_interval") or self.discovery_cycle_interval)
-            if interval <= 1 or self.is_baseline_run:
-                return True
-            current = max(1, getattr(self, "current_cycle", 1))
-            return ((current - 1) % interval) == 0
-        return True
+        if self.is_baseline_run:
+            return True
+
+        url = item.get("url", "")
+        m = re.search(r'(?:page|sayfa)[=-](\d+)', url, re.I)
+        page_num = int(m.group(1)) if m else 1
+
+        if page_num <= 3 and not item.get("discovery"):
+            return True
+
+        interval = int(item.get("cycle_interval") or self.discovery_cycle_interval or 4)
+        if interval <= 1:
+            return True
+
+        current = max(1, getattr(self, "current_cycle", 1))
+        slot = (page_num - 4) % interval if page_num >= 4 else 0
+        return ((current - 1) % interval) == slot
 
 
     def inspect_priority_coupons(self, batch_size: int = 15) -> int:
@@ -1518,10 +1533,6 @@ class PriceTrackerEngine:
         from concurrent.futures import ThreadPoolExecutor
         executor = ThreadPoolExecutor(max_workers=128, thread_name_prefix="ScraperWorker")
         loop = asyncio.get_running_loop()
-        try:
-            loop.set_default_executor(executor)
-        except Exception:
-            pass
         self._unchanged_urls = []
 
         try:
