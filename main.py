@@ -382,6 +382,8 @@ class PriceTrackerEngine:
         self.ui = ui if ui is not None else ConsoleDashboard()
         self.last_cycle_duration: float = 0.0
         self.current_cycle: int = 0
+        from concurrent.futures import ThreadPoolExecutor
+        self.executor = ThreadPoolExecutor(max_workers=128, thread_name_prefix="ScraperWorker")
 
         # Database initialization
         if db is not None:
@@ -677,9 +679,11 @@ class PriceTrackerEngine:
 
         # Target Alerts (Sniping / Avcı Kuralları)
         self.target_alerts = config_data.get("target_alerts") or []
-        self._alerted_targets = set()
+        if not hasattr(self, "_alerted_targets"):
+            self._alerted_targets = set()
         self._cycle_seen_prices: Dict[str, float] = {}
-        self._stale_card_cache: Dict[str, float] = {}
+        if not hasattr(self, "_stale_card_cache"):
+            self._stale_card_cache: Dict[str, float] = {}
 
         # VIP Priority Keywords (Ryzen 7800X3D, 9800X3D, etc. - instant alert on any price drop)
         raw_priority = config_data.get("priority_keywords")
@@ -1530,8 +1534,10 @@ class PriceTrackerEngine:
             self._product_cache = {}
         cached_product_count = len(self._product_cache)
 
-        from concurrent.futures import ThreadPoolExecutor
-        executor = ThreadPoolExecutor(max_workers=128, thread_name_prefix="ScraperWorker")
+        if not hasattr(self, "executor") or self.executor is None or getattr(self.executor, "_shutdown", False):
+            from concurrent.futures import ThreadPoolExecutor
+            self.executor = ThreadPoolExecutor(max_workers=128, thread_name_prefix="ScraperWorker")
+        executor = self.executor
         loop = asyncio.get_running_loop()
         self._unchanged_urls = []
 
@@ -1709,7 +1715,6 @@ class PriceTrackerEngine:
                     logger.debug(f"Toplu son kontrol güncelleme hatası: {e}")
                 self._unchanged_urls.clear()
         finally:
-            executor.shutdown(wait=False)
             for d_sess in list(domain_sessions.values()):
                 if d_sess is not None and hasattr(d_sess, "close"):
                     try:
@@ -1894,6 +1899,12 @@ class PriceTrackerEngine:
         if self.notifier.is_configured():
             tg_task = asyncio.create_task(self.telegram_bot.run_listener_async(stop_event))
 
+        loop = asyncio.get_running_loop()
+        try:
+            loop.set_default_executor(self.executor)
+        except Exception:
+            pass
+
         cycle_count = 0
         try:
             while max_cycles is None or cycle_count < max_cycles:
@@ -1962,6 +1973,11 @@ class PriceTrackerEngine:
                 self.ui.clear_progress()
         finally:
             stop_event.set()
+            if hasattr(self, "executor") and self.executor:
+                try:
+                    self.executor.shutdown(wait=False)
+                except Exception:
+                    pass
             if tg_task:
                 tg_task.cancel()
                 try:
