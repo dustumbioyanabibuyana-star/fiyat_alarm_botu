@@ -157,7 +157,7 @@ class AmazonScraper(BaseScraper):
             return await asyncio.to_thread(self.fetch_html, url, headers=headers)
 
         last_err = None
-        max_attempts = 2
+        max_attempts = 3
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
@@ -165,7 +165,7 @@ class AmazonScraper(BaseScraper):
 
                 if resp.status_code == 503 or "validateCaptcha" in resp.text:
                     if attempt < max_attempts - 1:
-                        await asyncio.sleep(0.6)
+                        await asyncio.sleep(1.0)
                         continue
                     raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {url}")
 
@@ -176,7 +176,7 @@ class AmazonScraper(BaseScraper):
             except Exception as e:
                 last_err = e
                 if attempt < max_attempts - 1:
-                    await asyncio.sleep(0.6)
+                    await asyncio.sleep(1.0)
 
         raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {last_err or url}")
 

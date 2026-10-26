@@ -1535,7 +1535,7 @@ class PriceTrackerEngine:
             if "hepsiburada" in d:
                 return 10
             if "amazon" in d:
-                return 6
+                return 4
             if "incehesap" in d:
                 return 6
             if "vatan" in d:
