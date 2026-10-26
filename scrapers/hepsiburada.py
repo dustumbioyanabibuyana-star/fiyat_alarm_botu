@@ -101,7 +101,7 @@ class HepsiburadaScraper(BaseScraper):
     def fetch_html(self, url: str, headers: Optional[dict] = None) -> str:
         """Fetches raw HTML from Hepsiburada with session reuse and retry backoff."""
         if hasattr(self.session.get, "mock"):
-            resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15)
+            resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=12)
             resp.raise_for_status()
             return resp.text
 
@@ -110,7 +110,7 @@ class HepsiburadaScraper(BaseScraper):
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=15, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
 
                 if resp.status_code in [403, 503] or "validateCaptcha" in resp.text:
                     self._rotate_profile()
@@ -141,7 +141,7 @@ class HepsiburadaScraper(BaseScraper):
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
-                resp = await session.get(url, headers=req_headers, timeout=15, verify=False)
+                resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
 
                 if resp.status_code in [403, 503] or "validateCaptcha" in resp.text:
                     if attempt < max_attempts - 1:

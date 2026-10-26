@@ -119,7 +119,7 @@ class AmazonScraper(BaseScraper):
         """
         # For unit test mocking
         if hasattr(self.session.get, "mock"):
-            resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15)
+            resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=12)
             resp.raise_for_status()
             return resp.text
 
@@ -128,7 +128,7 @@ class AmazonScraper(BaseScraper):
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=15, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
                 
                 # Check for Amazon anti-bot response
                 if resp.status_code == 503 or "validateCaptcha" in resp.text:
@@ -161,7 +161,7 @@ class AmazonScraper(BaseScraper):
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
-                resp = await session.get(url, headers=req_headers, timeout=15, verify=False)
+                resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
 
                 if resp.status_code == 503 or "validateCaptcha" in resp.text:
                     if attempt < max_attempts - 1:

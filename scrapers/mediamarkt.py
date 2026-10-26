@@ -27,6 +27,19 @@ class MediaMarktScraper(BaseScraper):
 
     BASE_URL = "https://www.mediamarkt.com.tr"
 
+    def get_headers(self, headers: Optional[dict] = None) -> dict:
+        return {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+            "DNT": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "Upgrade-Insecure-Requests": "1",
+            **(headers or {}),
+        }
+
     def __init__(self, session=None) -> None:
         super().__init__()
         self._local = threading.local()

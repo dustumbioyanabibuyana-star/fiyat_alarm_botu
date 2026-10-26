@@ -105,7 +105,7 @@ class VatanScraper(BaseScraper):
         last_err = None
         for attempt in range(1, 3):
             try:
-                resp = await session.get(url, headers=req_headers, timeout=20, verify=False)
+                resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
                 if resp.status_code == 403 or "Bakımdayız" in resp.text:
                     raise ConnectionError("Vatan Bilgisayar geçici Cloudflare 403 / bakım blokajında.")
                 resp.raise_for_status()

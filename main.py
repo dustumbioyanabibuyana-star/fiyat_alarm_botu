@@ -1529,24 +1529,26 @@ class PriceTrackerEngine:
 
         def _get_domain_limit(d: str) -> int:
             if "hepsiburada" in d:
-                return 6
+                return 10
             if "amazon" in d:
-                return 3
-            if "incehesap" in d:
-                return 8
-            if "vatan" in d:
-                return 5
-            if "mediamarkt" in d:
                 return 6
+            if "incehesap" in d:
+                return 6
+            if "vatan" in d:
+                return 10
+            if "mediamarkt" in d:
+                return 3
             if "itopya" in d:
-                return 5
+                return 4
             if "gaming.gen.tr" in d:
-                return 5
+                return 4
             if "tebilon" in d:
-                return 5
+                return 4
             if "sinerji" in d:
-                return 5
-            return max(5, max_concurrency_per_domain)
+                return 4
+            if "teknosa" in d:
+                return 2
+            return max(4, max_concurrency_per_domain)
 
         self.current_cycle += 1
         active_categories = [c for c in self.categories if self.is_target_due(c)]
