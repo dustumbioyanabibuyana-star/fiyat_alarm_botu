@@ -76,14 +76,14 @@ class IncehesapScraper(BaseScraper):
 
         profiles = ["chrome124", "chrome120", "safari17_0"]
         last_err = None
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             try:
                 resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
                 if resp.status_code == 403 or "challenge-running" in resp.text:
                     next_profile = profiles[attempt % len(profiles)]
                     self.cffi_session = cffi_requests.Session(impersonate=next_profile)
-                    if attempt < 3:
-                        time.sleep(2.5 * attempt)
+                    if attempt < 2:
+                        time.sleep(0.8)
                         continue
                     raise ConnectionError("İncehesap Cloudflare koruması devrede (403).")
                 resp.raise_for_status()
@@ -94,8 +94,8 @@ class IncehesapScraper(BaseScraper):
                 last_err = e
                 next_profile = profiles[attempt % len(profiles)]
                 self.cffi_session = cffi_requests.Session(impersonate=next_profile)
-                if attempt < 3:
-                    time.sleep(2.5 * attempt)
+                if attempt < 2:
+                    time.sleep(0.8)
 
         raise last_err
 

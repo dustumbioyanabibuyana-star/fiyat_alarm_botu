@@ -200,6 +200,16 @@ class Database:
             cursor.execute("UPDATE products SET last_checked_at = ? WHERE url = ?", (now_str, url))
             conn.commit()
 
+    def batch_update_last_checked(self, urls: List[str]) -> None:
+        """Efficiently batch-updates last_checked_at timestamp for multiple products in a single transaction."""
+        if not urls:
+            return
+        now_str = datetime.now().isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.executemany("UPDATE products SET last_checked_at = ? WHERE url = ?", [(now_str, u) for u in urls])
+            conn.commit()
+
     def get_all_products(self) -> List[Dict[str, Any]]:
         """Returns all products in database."""
         with self._get_connection() as conn:

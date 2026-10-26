@@ -56,16 +56,16 @@ class TeknosaScraper(BaseScraper):
             **(headers or {}),
         }
         last_err = None
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             try:
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=10, verify=False)
                 resp.raise_for_status()
                 return resp.text
             except Exception as e:
                 last_err = e
                 # Fallback to standard requests (uses Windows OS native DNS resolver)
                 try:
-                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15, verify=False)
+                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=8, verify=False)
                     resp.raise_for_status()
                     return resp.text
                 except Exception as inner_e:
@@ -77,8 +77,8 @@ class TeknosaScraper(BaseScraper):
                 except Exception:
                     pass
 
-                if attempt < 3:
-                    time.sleep(1.5)
+                if attempt < 2:
+                    time.sleep(0.5)
         raise last_err
 
     def clean_price(self, price_str: str) -> float:

@@ -946,6 +946,20 @@ class PriceTrackerEngine:
                     verified_prod.campaign_price = parsed.campaign_price
             parsed = verified_prod
 
+        # Fast path: If product is already known and completely unchanged, avoid expensive SQLite lock contention
+        if (
+            not self.is_baseline_run
+            and old_prod is not None
+            and old_price is not None
+            and abs(parsed.effective_price - old_price) < 0.01
+            and bool(parsed.is_in_stock) == bool(old_stock)
+            and abs((getattr(parsed, "coupon_discount", None) or 0.0) - (old_prod.get("coupon_discount") or 0.0)) < 0.01
+        ):
+            if hasattr(self, "_unchanged_urls") and self._unchanged_urls is not None:
+                self._unchanged_urls.append(parsed.url)
+            stats["scanned_products"] += 1
+            return
+
         updated_row, is_new, is_price_drop = self.db.upsert_product(
             url=parsed.url,
             title=parsed.title,
@@ -1326,6 +1340,7 @@ class PriceTrackerEngine:
         self.current_cycle += 1
         was_baseline = self.is_baseline_run
         self._cycle_seen_prices.clear()
+        self._unchanged_urls = []
 
         # 1. Category Listing Pages (Interleaved across retailers; respects periodic discovery intervals)
         active_categories = [c for c in self.categories if self.is_target_due(c)]
@@ -1441,6 +1456,13 @@ class PriceTrackerEngine:
             except Exception as e:
                 logger.debug(f"Kupon arka plan kontrol hatası: {e}")
 
+        if hasattr(self, "_unchanged_urls") and self._unchanged_urls:
+            try:
+                self.db.batch_update_last_checked(list(self._unchanged_urls))
+            except Exception as e:
+                logger.debug(f"Toplu son kontrol güncelleme hatası: {e}")
+            self._unchanged_urls.clear()
+
         elapsed = time.time() - cycle_start
         stats["duration_seconds"] = round(elapsed, 2)
         self.last_cycle_duration = elapsed
@@ -1494,8 +1516,13 @@ class PriceTrackerEngine:
         cached_product_count = len(self._product_cache)
 
         from concurrent.futures import ThreadPoolExecutor
-        executor = ThreadPoolExecutor(max_workers=64, thread_name_prefix="ScraperWorker")
+        executor = ThreadPoolExecutor(max_workers=128, thread_name_prefix="ScraperWorker")
         loop = asyncio.get_running_loop()
+        try:
+            loop.set_default_executor(executor)
+        except Exception:
+            pass
+        self._unchanged_urls = []
 
         try:
             from curl_cffi.requests import AsyncSession
@@ -1507,21 +1534,11 @@ class PriceTrackerEngine:
         domain_sessions: Dict[str, Any] = {}
 
         def _get_session_for_domain(dom: str) -> Optional[Any]:
-            if not have_curl_async or AsyncSession is None:
-                return None
-            # Retailers with strict single-IP connection limits / Akamai / Cloudflare WAF
-            # use proven thread-local sessions rather than shared multiplexed sockets.
-            if any(k in dom for k in ["incehesap", "mediamarkt", "teknosa", "itopya", "gaming.gen", "sinerji", "tebilon"]):
-                return None
-            if dom not in domain_sessions:
-                try:
-                    domain_sessions[dom] = AsyncSession(impersonate="chrome131", verify=False)
-                except Exception:
-                    try:
-                        domain_sessions[dom] = AsyncSession(verify=False)
-                    except Exception:
-                        domain_sessions[dom] = None
-            return domain_sessions[dom]
+            # Always return None in catalog scanning cycles.
+            # Delegating via asyncio.to_thread to each scraper's dedicated thread-local curl_cffi session
+            # ensures independent TLS handshakes, separate browser fingerprints, and automatic profile rotation.
+            # This completely avoids HTTP/2 single-socket multiplexing WAF triggers (Cloudflare 403 / Amazon 503).
+            return None
 
         domain_semaphores: Dict[str, asyncio.Semaphore] = {}
 
@@ -1533,9 +1550,9 @@ class PriceTrackerEngine:
 
         def _get_domain_limit(d: str) -> int:
             if "hepsiburada" in d:
-                return 10
+                return 8
             if "amazon" in d:
-                return 4
+                return 3
             if "incehesap" in d:
                 return 6
             if "vatan" in d:
@@ -1674,6 +1691,12 @@ class PriceTrackerEngine:
         try:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            if hasattr(self, "_unchanged_urls") and self._unchanged_urls:
+                try:
+                    await loop.run_in_executor(executor, self.db.batch_update_last_checked, list(self._unchanged_urls))
+                except Exception as e:
+                    logger.debug(f"Toplu son kontrol güncelleme hatası: {e}")
+                self._unchanged_urls.clear()
         finally:
             executor.shutdown(wait=False)
             for d_sess in list(domain_sessions.values()):
@@ -1704,6 +1727,13 @@ class PriceTrackerEngine:
                 )
             except Exception as e:
                 logger.debug(f"Katalog güncelleme bildirimi gönderilemedi: {e}")
+
+        if hasattr(self, "_unchanged_urls") and self._unchanged_urls:
+            try:
+                self.db.batch_update_last_checked(list(self._unchanged_urls))
+            except Exception as e:
+                logger.debug(f"Toplu son kontrol güncelleme hatası: {e}")
+            self._unchanged_urls.clear()
 
         elapsed = time.time() - cycle_start
         stats["duration_seconds"] = round(elapsed, 2)

@@ -61,9 +61,9 @@ class VatanScraper(BaseScraper):
             return resp.text
 
         last_err = None
-        for attempt in range(1, 4):
+        for attempt in range(1, 3):
             try:
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=25, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
                 if resp.status_code == 403 or "Bakımdayız" in resp.text:
                     raise ConnectionError("Vatan Bilgisayar geçici Cloudflare 403 / bakım blokajında.")
                 resp.raise_for_status()
@@ -72,9 +72,8 @@ class VatanScraper(BaseScraper):
                 raise
             except Exception as e:
                 last_err = e
-                time.sleep(0.4 * attempt)
                 try:
-                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15, verify=False)
+                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=10, verify=False)
                     if resp.status_code == 403 or "Bakımdayız" in resp.text:
                         raise ConnectionError("Vatan Bilgisayar geçici Cloudflare 403 / bakım blokajında.")
                     resp.raise_for_status()
@@ -84,8 +83,8 @@ class VatanScraper(BaseScraper):
                 except Exception as inner_e:
                     last_err = inner_e
 
-            if attempt < 3:
-                time.sleep(1.5)
+            if attempt < 2:
+                time.sleep(0.5)
 
         raise last_err
 
