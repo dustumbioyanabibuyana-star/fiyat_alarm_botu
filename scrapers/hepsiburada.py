@@ -346,27 +346,46 @@ class HepsiburadaScraper(BaseScraper):
                 badge_elems = card.select("[class*='badge'], [class*='campaignRoot'], [class*='discountBadge'], [data-test-id*='campaign'], [class*='promotion']")
                 badge_text = " ".join(el.get_text(" ", strip=True) for el in badge_elems)
                 if badge_text:
-                    # e.g. "Sepette 3.000 TL İndirim"
-                    m_tl = re.search(r"(?:sepette|kupon|indirim[^\d]*)\s*(\d{1,3}(?:\.\d{3})*|\d+)\s*TL", badge_text, re.I)
-                    if m_tl:
-                        try:
-                            val = float(m_tl.group(1).replace(".", ""))
-                            if 0 < val < price:
-                                coupon_discount = val
-                                coupon_description = badge_text.strip()
-                        except ValueError:
-                            pass
-                    # e.g. "Sepette %10 İndirim"
-                    if coupon_discount is None:
-                        m_pct = re.search(r"(?:sepette|kupon)?[^\d]*%\s*(\d{1,2})", badge_text, re.I) or re.search(r"(\d{1,2})\s*%\s*(?:indirim|kupon)", badge_text, re.I)
-                        if m_pct:
+                    # Ignore bank card, installment, and financing promos (e.g. VISA ile 45000 TL'ye 3000 TL indirim, 6 x 12.781 TL)
+                    bank_keywords = [
+                        "visa", "mastercard", "troy", "axess", "world", "maximum",
+                        "cardfinans", "kredi kart", "taksit", "peşin fiyatına",
+                        "vade farksız", "faizsiz", "bonus", "paraf", "finansbank"
+                    ]
+                    b_lower = badge_text.lower()
+                    if not any(k in b_lower for k in bank_keywords):
+                        # e.g. "Sepette 3.000 TL İndirim", "1.000 TL Kupon"
+                        # Explicitly exclude spend thresholds like "45000 TL'ye", "45000 TL ve üzeri"
+                        m_tl = re.search(
+                            r"(?:sepette|kupon(?:la)?)\s*(?:ek\s*)?(\d{1,3}(?:\.\d{3})*|\d+)\s*TL(?!\s*['’]?(?:ye|ya|e|a|\s*ve\s*üzeri))\s*(?:indirim)?",
+                            badge_text,
+                            re.I,
+                        ) or re.search(
+                            r"\b(\d{1,3}(?:\.\d{3})*|\d+)\s*TL(?!\s*['’]?(?:ye|ya|e|a|\s*ve\s*üzeri))\s*(?:kupon|indirim)\b",
+                            badge_text,
+                            re.I,
+                        )
+                        if m_tl:
                             try:
-                                pct = float(m_pct.group(1))
-                                if 0 < pct <= 50:
-                                    coupon_discount = round(price * (pct / 100.0), 2)
-                                    coupon_description = f"Sepette %{int(pct)} İndirim"
+                                val = float(m_tl.group(1).replace(".", ""))
+                                # Sanity cap: Coupon must be <= 30% of price and <= 5000 TL
+                                max_allowed = min(5000.0, price * 0.30)
+                                if 0 < val <= max_allowed:
+                                    coupon_discount = val
+                                    coupon_description = badge_text.strip()
                             except ValueError:
                                 pass
+                        # e.g. "Sepette %10 İndirim"
+                        if coupon_discount is None:
+                            m_pct = re.search(r"(?:sepette|kupon)?[^\d]*%\s*(\d{1,2})", badge_text, re.I) or re.search(r"(\d{1,2})\s*%\s*(?:indirim|kupon)", badge_text, re.I)
+                            if m_pct:
+                                try:
+                                    pct = float(m_pct.group(1))
+                                    if 0 < pct <= 50:
+                                        coupon_discount = round(price * (pct / 100.0), 2)
+                                        coupon_description = f"Sepette %{int(pct)} İndirim"
+                                except ValueError:
+                                    pass
 
                 products.append(
                     ParsedProduct(
@@ -444,12 +463,13 @@ class HepsiburadaScraper(BaseScraper):
                             # Extract coupons from JSON or DOM
                             c_disc = None
                             c_desc = None
+                            max_allowed = min(5000.0, price_val * 0.30) if price_val > 0 else 5000.0
                             coupons = prod.get("claimableCoupons") or prod.get("coupons") or []
                             if isinstance(coupons, list) and coupons:
                                 c0 = coupons[0]
                                 if isinstance(c0, dict):
                                     amt = float(c0.get("discountAmount") or c0.get("amount") or 0)
-                                    if amt > 0:
+                                    if 0 < amt <= max_allowed:
                                         c_disc = amt
                                         c_desc = str(c0.get("name") or f"{amt:.0f} TL Kupon")
 
@@ -457,13 +477,25 @@ class HepsiburadaScraper(BaseScraper):
                                 c_elem = soup.select_one("[class*='coupon'], [data-test-id*='coupon']")
                                 if c_elem:
                                     c_txt = c_elem.get_text(" ", strip=True)
-                                    m_tl = re.search(r"(\d{1,3}(?:\.\d{3})*|\d+)\s*TL\s*(?:indirim|kupon)?", c_txt, re.I)
-                                    if m_tl:
-                                        try:
-                                            c_disc = float(m_tl.group(1).replace(".", ""))
-                                            c_desc = c_txt.strip()
-                                        except ValueError:
-                                            pass
+                                    bank_keywords = [
+                                        "visa", "mastercard", "troy", "axess", "world", "maximum",
+                                        "cardfinans", "kredi kart", "taksit", "peşin fiyatına",
+                                        "vade farksız", "faizsiz", "bonus", "paraf", "finansbank"
+                                    ]
+                                    if not any(k in c_txt.lower() for k in bank_keywords):
+                                        m_tl = re.search(
+                                            r"\b(\d{1,3}(?:\.\d{3})*|\d+)\s*TL(?!\s*['’]?(?:ye|ya|e|a|\s*ve\s*üzeri))\s*(?:indirim|kupon)\b",
+                                            c_txt,
+                                            re.I,
+                                        )
+                                        if m_tl:
+                                            try:
+                                                v = float(m_tl.group(1).replace(".", ""))
+                                                if 0 < v <= max_allowed:
+                                                    c_disc = v
+                                                    c_desc = c_txt.strip()
+                                            except ValueError:
+                                                pass
 
                             return ParsedProduct(
                                 url=url,

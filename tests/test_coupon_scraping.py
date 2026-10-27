@@ -126,3 +126,80 @@ def test_vatan_basket_coupon_parsing():
     assert prod.normal_price == 14000.0
     assert prod.campaign_price == 12600.0
     assert prod.effective_price == 12600.0
+
+
+def test_hepsiburada_bank_card_and_installment_promo_ignored():
+    scraper = HepsiburadaScraper()
+    sample_html = """
+    <ul>
+      <li id="i0">
+        <a href="/zotac-5070-p-HBCV003" title="Zotac GeForce RTX 5070 Ekran Kartı"></a>
+        <div class="priceAreaRoot">
+          <span data-test-id="final-price">76.687,31 TL</span>
+        </div>
+        <div class="badgeContainer">
+          <span class="campaignRoot">Peşin fiyatına 6 x 12.781 TL Kampanya: VISA ile 45000 TL'ye 3000 TL indirim</span>
+        </div>
+      </li>
+    </ul>
+    """
+    products = scraper.parse_category_page(sample_html, category="Ekran Kartı")
+    assert len(products) == 1
+    prod = products[0]
+    assert prod.normal_price == 76687.31
+    assert prod.coupon_discount is None
+    assert prod.effective_price == 76687.31
+
+
+def test_hepsiburada_spend_threshold_not_extracted_as_coupon():
+    scraper = HepsiburadaScraper()
+    sample_html = """
+    <ul>
+      <li id="i0">
+        <a href="/gpu-test-p-HBCV004" title="Test GPU"></a>
+        <div class="priceAreaRoot">
+          <span data-test-id="final-price">60.000,00 TL</span>
+        </div>
+        <div class="badgeContainer">
+          <span class="campaignRoot">50000 TL ve üzerine 2500 TL İndirim</span>
+        </div>
+      </li>
+    </ul>
+    """
+    products = scraper.parse_category_page(sample_html, category="Ekran Kartı")
+    assert len(products) == 1
+    prod = products[0]
+    # Coupon must never be the 50,000 TL threshold!
+    assert prod.coupon_discount != 50000.0
+    assert prod.coupon_discount == 2500.0 or prod.coupon_discount is None
+
+
+def test_main_engine_anomaly_coupon_neutralized(tmp_path):
+    from main import PriceTrackerEngine
+    from scrapers.base import ParsedProduct
+
+    db_file = tmp_path / "test_tracker.db"
+    cfg_file = tmp_path / "config.yaml"
+    import yaml
+    with open(cfg_file, "w", encoding="utf-8") as f:
+        yaml.dump({"categories": [], "products": []}, f)
+
+    engine = PriceTrackerEngine(config_path=str(cfg_file), db_path=str(db_file))
+    engine.is_baseline_run = True
+
+    # Craft product with an impossible 45,000 TL coupon on a 76,000 TL card
+    crazy_prod = ParsedProduct(
+        url="https://www.hepsiburada.com/crazy-deal-pm-1",
+        title="Zotac GeForce RTX 5070",
+        normal_price=76000.0,
+        coupon_discount=45000.0,
+        coupon_description="VISA 45000 TL",
+    )
+    stats = {"scanned_products": 0, "new_products": 0, "price_drops": 0}
+    engine._process_product(crazy_prod, category="Ekran Kartı", stats=stats)
+
+    # Anomaly coupon must have been neutralized to 0.0
+    assert crazy_prod.coupon_discount == 0.0
+    db_prod = engine.db.get_product_by_url(crazy_prod.url)
+    assert db_prod["coupon_discount"] == 0.0
+    assert db_prod["current_price"] == 76000.0

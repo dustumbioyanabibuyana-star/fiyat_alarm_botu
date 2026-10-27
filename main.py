@@ -855,6 +855,17 @@ class PriceTrackerEngine:
         if parsed.url in self._cycle_seen_prices:
             return
 
+        # Double-Layer Defense: Sanity cap on coupon discounts
+        if parsed.coupon_discount is not None and parsed.coupon_discount > 0:
+            max_coupon = min(5000.0, parsed.normal_price * 0.30) if parsed.normal_price > 0 else 5000.0
+            if parsed.coupon_discount > max_coupon:
+                logger.warning(
+                    f"[ANOMALİ KUPON SIFIRLANDI] {parsed.title}: {parsed.coupon_discount:,.2f} TL kupon, "
+                    f"ürün fiyatına ({parsed.normal_price:,.2f} TL) göre gerçekçi değil (>5000 TL veya >%30). Kupon iptal edildi."
+                )
+                parsed.coupon_discount = 0.0
+                parsed.coupon_description = ""
+
         self._cycle_seen_prices[parsed.url] = parsed.effective_price
 
         store_name = self.get_store_label(parsed.url)
