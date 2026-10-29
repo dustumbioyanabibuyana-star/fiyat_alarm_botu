@@ -200,15 +200,18 @@
         </div>
     </div>
 
-    <!-- Chart Modal -->
-    <div id="chartModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
-        <div class="bg-gray-900 border border-gray-800 rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl">
-            <div class="flex items-center justify-between border-b border-gray-800 pb-3">
-                <h3 id="modalChartTitle" class="text-base font-bold text-white truncate max-w-lg">Fiyat Grafiği</h3>
-                <button onclick="closeChart()" class="text-gray-400 hover:text-white text-xl font-bold">✕</button>
+    <!-- Chart Modal (Widescreen HD) -->
+    <div id="chartModal" onclick="closeOnBackdrop(event)" class="fixed inset-0 bg-black/85 backdrop-blur-md z-50 hidden flex items-center justify-center p-3 md:p-6 transition-opacity duration-200">
+        <div class="bg-gray-900/95 border border-gray-800 rounded-2xl w-[94vw] max-w-5xl md:max-w-6xl p-5 md:p-7 space-y-4 shadow-2xl relative" onclick="event.stopPropagation()">
+            <div class="flex items-center justify-between border-b border-gray-800 pb-3 gap-4">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="text-xl">📊</span>
+                    <h3 id="modalChartTitle" class="text-base md:text-lg font-bold text-white truncate">Fiyat Grafiği</h3>
+                </div>
+                <button onclick="closeChart()" class="text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg p-1.5 transition text-lg font-bold">✕</button>
             </div>
-            <div class="flex items-center justify-center min-h-[300px]">
-                <img id="modalChartImg" src="" alt="Fiyat Değişim Grafiği" class="max-h-[420px] rounded-lg border border-gray-800">
+            <div class="flex items-center justify-center w-full min-h-[450px] bg-gray-950/70 rounded-xl p-2 border border-gray-800/80">
+                <img id="modalChartImg" src="" alt="Fiyat Değişim Grafiği" class="w-full h-auto max-h-[76vh] object-contain rounded-lg shadow-xl">
             </div>
         </div>
     </div>
@@ -252,6 +255,20 @@
         function closeChart() {
             document.getElementById('chartModal').classList.add('hidden');
         }
+
+        function closeOnBackdrop(e) {
+            if (e.target.id === 'chartModal') {
+                closeChart();
+            }
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                closeChart();
+                const addModal = document.getElementById('addTargetModal');
+                if (addModal) addModal.classList.add('hidden');
+            }
+        });
 
         async function applyFilters() {
             const q = document.getElementById('searchInput').value;

@@ -1,7 +1,7 @@
 """
 Visual Price History Chart Generator for Fiyat Alarm Botu v2.
 Renders sleek, dark-themed price trend charts using Matplotlib (Agg backend)
-and returns PNG binary bytes optimized for direct Telegram photo dispatch.
+and returns PNG binary bytes optimized for direct Telegram photo dispatch and Web Dashboard.
 """
 
 from datetime import datetime
@@ -67,9 +67,9 @@ def generate_price_chart(
         prices.insert(0, prices[0])
 
     with _chart_lock:
-        # Plot styling
+        # Plot styling - Widescreen HD format (1920x992)
         plt.style.use("dark_background")
-        fig, ax = plt.subplots(figsize=(10, 5), dpi=140, facecolor="#0e1621")
+        fig, ax = plt.subplots(figsize=(12, 6.2), dpi=160, facecolor="#0e1621")
         ax.set_facecolor("#17212b")
     
         # Plot price trajectory
@@ -77,12 +77,12 @@ def generate_price_chart(
             dates,
             prices,
             color="#38bdf8",
-            linewidth=2.4,
+            linewidth=2.8,
             marker="o",
-            markersize=6,
+            markersize=7,
             markerfacecolor="#38bdf8",
             markeredgecolor="#ffffff",
-            markeredgewidth=1.2,
+            markeredgewidth=1.4,
             label="Fiyat",
             zorder=3,
         )
@@ -93,7 +93,7 @@ def generate_price_chart(
             prices,
             min(prices) * 0.95,
             color="#38bdf8",
-            alpha=0.12,
+            alpha=0.14,
             zorder=2,
         )
     
@@ -103,8 +103,8 @@ def generate_price_chart(
             y=lowest,
             color="#22c55e",
             linestyle="--",
-            linewidth=1.5,
-            alpha=0.85,
+            linewidth=1.8,
+            alpha=0.9,
             label=f"Dip Fiyat: {format_lira(lowest)}",
             zorder=2,
         )
@@ -116,33 +116,33 @@ def generate_price_chart(
             [latest_date],
             [latest_price],
             color="#eab308",
-            s=80,
+            s=110,
             zorder=4,
         )
         ax.annotate(
             f" Güncel: {format_lira(latest_price)}",
             (latest_date, latest_price),
             textcoords="offset points",
-            xytext=(-20, 12),
+            xytext=(-20, 14),
             ha="right",
-            fontsize=9,
+            fontsize=10.5,
             fontweight="bold",
             color="#fef08a",
-            bbox=dict(boxstyle="round,pad=0.3", fc="#1e293b", ec="#eab308", lw=1),
+            bbox=dict(boxstyle="round,pad=0.35", fc="#1e293b", ec="#eab308", lw=1.2),
         )
     
         # Formatting axes and labels
         store_name = product.get("store") or "Fiyat Alarm Botu"
         title_text = product.get("title") or "Ürün Fiyat Geçmişi"
-        if len(title_text) > 48:
-            title_text = title_text[:45] + "..."
+        if len(title_text) > 55:
+            title_text = title_text[:52] + "..."
     
         ax.set_title(
             f"[{store_name}] {title_text}",
-            fontsize=12,
+            fontsize=13.5,
             fontweight="bold",
             color="#f8fafc",
-            pad=15,
+            pad=18,
         )
     
         ax.yaxis.set_major_formatter(ticker.FuncFormatter(format_lira))
@@ -150,18 +150,18 @@ def generate_price_chart(
         fig.autofmt_xdate(rotation=0, ha="center")
     
         # Grid styling
-        ax.grid(True, linestyle=":", alpha=0.25, color="#64748b", zorder=1)
+        ax.grid(True, linestyle=":", alpha=0.3, color="#64748b", zorder=1)
         for spine in ax.spines.values():
             spine.set_color("#334155")
             spine.set_linewidth(1.0)
     
-        ax.tick_params(colors="#94a3b8", labelsize=9)
+        ax.tick_params(colors="#94a3b8", labelsize=10.5)
         ax.legend(
             loc="upper left",
             frameon=True,
             facecolor="#1e293b",
             edgecolor="#334155",
-            fontsize=9,
+            fontsize=10.5,
             labelcolor="#cbd5e1",
         )
     
