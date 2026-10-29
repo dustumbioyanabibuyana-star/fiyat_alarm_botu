@@ -769,8 +769,8 @@ class PriceTrackerEngine:
 
         # 1. VIP Fast-Track
         if is_vip:
-            # Standalone pure CPUs (7800X3D, 9800X3D) notify on ANY drop >= 1 TL
-            if any(c in title.lower() for c in ["7800x3d", "9800x3d"]) and is_pure_cpu(title):
+            # Standalone pure CPUs (7800X3D, 9800X3D) or VIP Wooting notify on ANY drop >= 1 TL
+            if (any(c in title.lower() for c in ["7800x3d", "9800x3d"]) and is_pure_cpu(title)) or any(c in title.lower() for c in ["wooting", "tenz"]):
                 if saving_tl >= 1.0:
                     return (True, True)
                 return (False, True)

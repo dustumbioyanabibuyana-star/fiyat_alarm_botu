@@ -245,6 +245,7 @@ class GamingGenScraper(BaseScraper):
         # Prices
         del_elem = soup.select_one(".price del .woocommerce-Price-amount, del .woocommerce-Price-amount")
         ins_elem = soup.select_one(".price ins .woocommerce-Price-amount, ins .woocommerce-Price-amount")
+        summary_price_elems = soup.select(".entry-summary .price .woocommerce-Price-amount, .summary .price .woocommerce-Price-amount, .price .woocommerce-Price-amount")
         price_elems = soup.select(".woocommerce-Price-amount")
 
         normal_price = 0.0
@@ -261,11 +262,16 @@ class GamingGenScraper(BaseScraper):
                 normal_price = self.clean_price(ins_elem.get_text())
             except Exception:
                 pass
-        elif price_elems:
-            try:
-                normal_price = self.clean_price(price_elems[0].get_text())
-            except Exception:
-                pass
+
+        if normal_price <= 0:
+            for pe in (summary_price_elems + price_elems):
+                try:
+                    p_val = self.clean_price(pe.get_text())
+                    if p_val > 0:
+                        normal_price = p_val
+                        break
+                except Exception:
+                    continue
 
         if normal_price <= 0:
             return None

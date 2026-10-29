@@ -30,10 +30,16 @@ settings:
 priority_keywords:
   - "7800x3d"
   - "9800x3d"
+  - "wooting"
+  - "tenz"
 
 # Avcı / Hedef Tavan Fiyat Listesi (Sniping Rules)
 # Bu anahtar kelimeler ve tavan fiyatlar eşleştiğinde, ürün ister yeni eklensin ister eski olsun ANINDA bildirim gider!
 target_alerts:
+  - keyword: "wooting"
+    min_price: 5000
+    max_price: 16129
+    label: "Wooting 80HE TenZ Avı"
   - keyword: "5090"
     min_price: 40000
     max_price: 250000
@@ -458,6 +464,19 @@ categories:
 
 # Doğrudan Ürün Linkleri (İşlemciler, Özel Monitörler, Özel Sistemler, Özel RAM'ler)
 products:
+
+  # Wooting 80HE TenZ Takeover - Özel 1 TL Hassasiyetli VIP Takip
+  - url: "https://www.gaming.gen.tr/urun/898005/wooting-80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye/"
+    category: "Klavye"
+    min_drop_tl: 1.0
+
+  - url: "https://www.amazon.com.tr/dp/B0GVCQ45Q5?smid=AZA5KK07ASIQ0"
+    category: "Klavye"
+    min_drop_tl: 1.0
+
+  - url: "https://www.hepsiburada.com/wooting-80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye-pm-HBC0000DFMZHM"
+    category: "Klavye"
+    min_drop_tl: 1.0
 
   # Amazon Türkiye - Doğrudan Takip Edilen Saf Masaüstü RTX 5000 Kartları (Her Döngüde Sıfır Hata ile Taranır)
   - url: "https://www.amazon.com.tr/dp/B0G39NMSX9"
