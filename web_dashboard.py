@@ -27,6 +27,12 @@ logger = logging.getLogger("fiyat_alarm_botu.web_dashboard")
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 
+class BulkAddRequest(BaseModel):
+    urls: List[str]
+    category: Optional[str] = "Toplu Ekleme"
+    target_price: Optional[float] = None
+
+
 class GamingModeRequest(BaseModel):
     duration_minutes: int = 60
 
@@ -139,6 +145,62 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="Bot motoru bagli degil")
         engine.clear_gaming_mode()
         return {"success": True, "active": False}
+
+    @app.get("/api/export-csv")
+    async def export_csv():
+        import csv
+        import io
+        all_products = db.get_all_products()
+        output = io.StringIO()
+        output.write('\ufeff')
+        writer = csv.writer(output, delimiter=';')
+        writer.writerow([
+            "ID", "Magaza", "Urun Basligi", "Kategori",
+            "Guncel Fiyat (TL)", "Normal Fiyat (TL)", "Kampanya Fiyati (TL)",
+            "Kupon Indirimi (TL)", "Stok Durumu", "Son Kontrol", "Urun Linki"
+        ])
+        for p in all_products:
+            writer.writerow([
+                p.get("id"),
+                p.get("store") or "Diger",
+                p.get("title") or "",
+                p.get("category") or "",
+                f"{p.get('current_price') or 0:.2f}".replace('.', ','),
+                f"{p.get('normal_price') or 0:.2f}".replace('.', ','),
+                f"{p.get('campaign_price') or 0:.2f}".replace('.', ',') if p.get('campaign_price') else "",
+                f"{p.get('coupon_discount') or 0:.2f}".replace('.', ',') if p.get('coupon_discount') else "",
+                "Stokta" if p.get("is_in_stock") else "Tukendi",
+                p.get("last_checked_at") or "",
+                p.get("url") or "",
+            ])
+        csv_bytes = output.getvalue().encode('utf-8-sig')
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=fiyat_alarm_urunler.csv"}
+        )
+
+    @app.post("/api/bulk-add")
+    async def bulk_add(req: BulkAddRequest):
+        added = 0
+        failed = 0
+        for raw_u in req.urls:
+            u = raw_u.strip()
+            if not u or not u.startswith("http"):
+                failed += 1
+                continue
+            success = db.add_custom_target(url=u, category=req.category or "Toplu Ekleme", target_price=req.target_price)
+            if success:
+                added += 1
+                if engine and hasattr(engine, "products"):
+                    engine.products.append({
+                        "url": u,
+                        "category": req.category or "Toplu Ekleme",
+                        "notify_restock": True,
+                    })
+            else:
+                failed += 1
+        return {"success": True, "added": added, "failed": failed, "total": len(req.urls)}
 
     @app.post("/api/add")
     async def add_target(req: AddTargetRequest):

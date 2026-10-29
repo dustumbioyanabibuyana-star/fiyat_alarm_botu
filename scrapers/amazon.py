@@ -8,12 +8,12 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category
+    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category
+        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer
 
 
 class AmazonScraper(BaseScraper):
@@ -45,9 +45,9 @@ class AmazonScraper(BaseScraper):
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
         ),
         (
-            "edge101",
-            '"Microsoft Edge";v="101", "Chromium";v="101", "Not A;Brand";v="99"',
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/101.0.4951.64 Safari/537.36 Edg/101.0.1210.53",
+            "firefox133",
+            None,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
         ),
     ]
 
@@ -78,12 +78,13 @@ class AmazonScraper(BaseScraper):
     def cffi_session(self, val):
         self._custom_session = val
 
-    def get_headers(self, custom_headers: Optional[dict] = None) -> dict:
+    def get_headers(self, custom_headers: Optional[dict] = None, url: str = "") -> dict:
         _, sec_ch, ua = self._get_current_profile()
+        dynamic_ref = get_dynamic_referer(url) if url else "https://www.amazon.com.tr/"
         h = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
-            "Referer": "https://www.amazon.com.tr/",
+            "Referer": dynamic_ref,
             "Sec-Ch-Ua-Mobile": "?0",
             "Sec-Ch-Ua-Platform": '"Windows"',
             "Sec-Fetch-Dest": "document",
@@ -127,7 +128,7 @@ class AmazonScraper(BaseScraper):
         max_attempts = 3
         for attempt in range(max_attempts):
             try:
-                req_headers = self.get_headers(headers)
+                req_headers = self.get_headers(headers, url=url)
                 resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
                 
                 # Check for Amazon anti-bot response
@@ -160,7 +161,7 @@ class AmazonScraper(BaseScraper):
         max_attempts = 3
         for attempt in range(max_attempts):
             try:
-                req_headers = self.get_headers(headers)
+                req_headers = self.get_headers(headers, url=url)
                 resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
 
                 if resp.status_code == 503 or "validateCaptcha" in resp.text:

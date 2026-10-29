@@ -76,6 +76,103 @@
             } catch (e) {}
         }, 10000);
 
+
+        let soundEnabled = true;
+        let lastDealsCount = {{ stats.top_discounts|length }};
+
+        function playDealChime() {
+            if (!soundEnabled) return;
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const now = ctx.currentTime;
+                // Pleasant two-tone chime (E5 -> B5)
+                const osc1 = ctx.createOscillator();
+                const gain1 = ctx.createGain();
+                osc1.type = 'sine';
+                osc1.frequency.setValueAtTime(659.25, now); // E5
+                gain1.gain.setValueAtTime(0.15, now);
+                gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+                osc1.connect(gain1);
+                gain1.connect(ctx.destination);
+                osc1.start(now);
+                osc1.stop(now + 0.5);
+
+                const osc2 = ctx.createOscillator();
+                const gain2 = ctx.createGain();
+                osc2.type = 'sine';
+                osc2.frequency.setValueAtTime(987.77, now + 0.15); // B5
+                gain2.gain.setValueAtTime(0.20, now + 0.15);
+                gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+                osc2.connect(gain2);
+                gain2.connect(ctx.destination);
+                osc2.start(now + 0.15);
+                osc2.stop(now + 0.8);
+            } catch (e) {}
+        }
+
+        function toggleSoundAlert() {
+            soundEnabled = !soundEnabled;
+            const btn = document.getElementById('soundAlertBtn');
+            const icon = document.getElementById('soundIcon');
+            const text = document.getElementById('soundText');
+            if (soundEnabled) {
+                icon.innerText = '🔔';
+                text.innerText = 'Sesli Alarm Açık';
+                btn.className = 'ml-auto px-3 py-1 rounded-full bg-gray-800/90 text-amber-300 border border-amber-800/60 flex items-center gap-1.5 transition';
+                playDealChime();
+            } else {
+                icon.innerText = '🔕';
+                text.innerText = 'Ses Kapalı';
+                btn.className = 'ml-auto px-3 py-1 rounded-full bg-gray-800 text-gray-500 border border-gray-700 flex items-center gap-1.5 transition';
+            }
+        }
+
+        function setQuickFilter(keyword) {
+            document.getElementById('searchInput').value = keyword;
+            applyFilters();
+            // Highlight active pill
+            document.querySelectorAll('.pill-btn').forEach(btn => {
+                if ((!keyword && btn.innerText === 'Tümü') || (keyword && btn.innerText.includes(keyword))) {
+                    btn.className = 'pill-btn px-2.5 py-1 rounded-full bg-blue-600 text-white font-medium border border-blue-500 transition';
+                } else {
+                    btn.className = 'pill-btn px-2.5 py-1 rounded-full bg-gray-800 text-gray-300 hover:text-white border border-gray-700 transition';
+                }
+            });
+        }
+
+        async function submitBulkAdd(e) {
+            e.preventDefault();
+            const textarea = document.getElementById('bulkUrls');
+            const raw = textarea.value;
+            const urls = raw.split('\n').map(u => u.trim()).filter(u => u.length > 5 && u.startsWith('http'));
+            const cat = document.getElementById('bulkCategory').value;
+            const btn = document.getElementById('bulkSubmitBtn');
+            btn.innerText = 'Ekleniyor...';
+            btn.disabled = true;
+
+            try {
+                const res = await fetch('/api/bulk-add', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ urls: urls, category: cat })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    alert(`${data.added} adet ürün başarıyla takibe alındı! (Hatalı: ${data.failed})`);
+                    document.getElementById('bulkAddModal').classList.add('hidden');
+                    textarea.value = '';
+                    applyFilters();
+                } else {
+                    alert('Hata oluştu!');
+                }
+            } catch (err) {
+                alert('İstek başarısız: ' + err);
+            } finally {
+                btn.innerText = 'Tüm Linkleri Toplu Takibe Al';
+                btn.disabled = false;
+            }
+        }
+
     </script>
     <style>
         body { background-color: #0b0f17; color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; }
@@ -99,6 +196,12 @@
                 </span>
                 <button id="gamingModeBtn" onclick="toggleGamingMode()" class="px-3.5 py-1.5 {% if gaming_mode.active %}bg-amber-700 hover:bg-amber-600 text-white{% else %}bg-gray-800 hover:bg-gray-700 text-amber-300 border border-amber-800/60{% endif %} text-xs font-medium rounded-lg transition flex items-center gap-1.5 shadow-sm">
                     <span>🎮</span> <span id="gamingBtnText">{% if gaming_mode.active %}Normal Moda Dön{% else %}Oyun Modu (1 Saat){% endif %}</span>
+                </button>
+                <a href="/api/export-csv" class="px-3.5 py-1.5 bg-gray-800 hover:bg-gray-700 text-emerald-400 border border-emerald-800/60 text-xs font-medium rounded-lg transition flex items-center gap-1.5 shadow-sm">
+                    <span>📥</span> CSV İndir
+                </a>
+                <button onclick="document.getElementById('bulkAddModal').classList.remove('hidden')" class="px-3.5 py-1.5 bg-gray-800 hover:bg-gray-700 text-blue-300 border border-blue-800/60 text-xs font-medium rounded-lg transition flex items-center gap-1.5 shadow-sm">
+                    <span>📋</span> Toplu Ekle
                 </button>
                 <button onclick="refreshData()" class="px-3.5 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-medium rounded-lg border border-gray-700 transition">
                     🔄 Yenile
@@ -127,19 +230,35 @@
         </div>
 
         <!-- Controls & Filters -->
-        <div class="bg-gray-900/70 border border-gray-800 rounded-xl p-4 flex flex-col md:flex-row gap-3 items-center justify-between">
-            <div class="flex-1 w-full flex flex-col md:flex-row gap-3">
-                <input type="text" id="searchInput" oninput="applyFilters()" placeholder="Ürün adı, model veya çip ara (örn: 5080, 7800X3D)..." class="flex-1 bg-gray-800/90 border border-gray-700 text-gray-100 text-sm rounded-lg px-3.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
-                <select id="storeFilter" onchange="applyFilters()" class="bg-gray-800/90 border border-gray-700 text-gray-100 text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
-                    <option value="">Tüm Mağazalar</option>
-                    {% for store in stores %}
-                    <option value="{{ store }}">{{ store }}</option>
-                    {% endfor %}
-                </select>
+        <div class="bg-gray-900/70 border border-gray-800 rounded-xl p-4 space-y-3">
+            <div class="flex flex-col md:flex-row gap-3 items-center justify-between">
+                <div class="flex-1 w-full flex flex-col md:flex-row gap-3">
+                    <input type="text" id="searchInput" oninput="applyFilters()" placeholder="Ürün adı, model veya çip ara (örn: 5080, 7800X3D)..." class="flex-1 bg-gray-800/90 border border-gray-700 text-gray-100 text-sm rounded-lg px-3.5 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <select id="storeFilter" onchange="applyFilters()" class="bg-gray-800/90 border border-gray-700 text-gray-100 text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        <option value="">Tüm Mağazalar</option>
+                        {% for store in stores %}
+                        <option value="{{ store }}">{{ store }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <button onclick="document.getElementById('addTargetModal').classList.remove('hidden')" class="w-full md:w-auto px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg shadow transition flex items-center justify-center gap-1.5 whitespace-nowrap">
+                    <span>➕</span> Tekil Hedef Ekle
+                </button>
             </div>
-            <button onclick="document.getElementById('addTargetModal').classList.remove('hidden')" class="w-full md:w-auto px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg shadow transition flex items-center justify-center gap-1.5">
-                <span>➕</span> Yeni Hedef / Ürün Ekle
-            </button>
+            <!-- Quick Filter Pills -->
+            <div class="flex flex-wrap items-center gap-2 pt-1 border-t border-gray-800/60 text-xs">
+                <span class="text-gray-400 font-medium mr-1">Hızlı Filtre:</span>
+                <button onclick="setQuickFilter('')" class="pill-btn px-2.5 py-1 rounded-full bg-blue-600 text-white font-medium border border-blue-500 transition">Tümü</button>
+                <button onclick="setQuickFilter('5090')" class="pill-btn px-2.5 py-1 rounded-full bg-gray-800 text-gray-300 hover:text-white border border-gray-700 transition">RTX 5090</button>
+                <button onclick="setQuickFilter('5080')" class="pill-btn px-2.5 py-1 rounded-full bg-gray-800 text-gray-300 hover:text-white border border-gray-700 transition">RTX 5080</button>
+                <button onclick="setQuickFilter('5070')" class="pill-btn px-2.5 py-1 rounded-full bg-gray-800 text-gray-300 hover:text-white border border-gray-700 transition">RTX 5070</button>
+                <button onclick="setQuickFilter('7800X3D')" class="pill-btn px-2.5 py-1 rounded-full bg-gray-800 text-gray-300 hover:text-white border border-gray-700 transition">7800X3D</button>
+                <button onclick="setQuickFilter('9800X3D')" class="pill-btn px-2.5 py-1 rounded-full bg-gray-800 text-gray-300 hover:text-white border border-gray-700 transition">9800X3D</button>
+                <button onclick="setQuickFilter('OLED')" class="pill-btn px-2.5 py-1 rounded-full bg-gray-800 text-gray-300 hover:text-white border border-gray-700 transition">OLED</button>
+                <button onclick="toggleSoundAlert()" id="soundAlertBtn" class="ml-auto px-3 py-1 rounded-full bg-gray-800/90 text-amber-300 border border-amber-800/60 flex items-center gap-1.5 transition">
+                    <span id="soundIcon">🔔</span> <span id="soundText">Sesli Alarm Açık</span>
+                </button>
+            </div>
         </div>
 
         <!-- Products Table -->
@@ -216,6 +335,30 @@
         </div>
     </div>
 
+    <!-- Bulk Add Modal -->
+    <div id="bulkAddModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
+        <div class="bg-gray-900 border border-gray-800 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-gray-800 pb-3">
+                <h3 class="text-base font-bold text-white flex items-center gap-2"><span>📋</span> Toplu Hedef / URL Ekle</h3>
+                <button onclick="document.getElementById('bulkAddModal').classList.add('hidden')" class="text-gray-400 hover:text-white text-xl font-bold">✕</button>
+            </div>
+            <form onsubmit="submitBulkAdd(event)" class="space-y-3">
+                <div>
+                    <label class="block text-xs font-medium text-gray-400 mb-1">Ürün Linkleri (Her satıra bir link yapıştırın):</label>
+                    <textarea id="bulkUrls" rows="6" required placeholder="https://www.amazon.com.tr/dp/...&#10;https://www.hepsiburada.com/..." class="w-full bg-gray-800 border border-gray-700 text-white text-xs rounded-lg p-3 font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"></textarea>
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-gray-400 mb-1">Ortak Kategori Adı (Opsiyonel):</label>
+                    <input type="text" id="bulkCategory" placeholder="Örn: Ekran Kartı" class="w-full bg-gray-800 border border-gray-700 text-white text-sm rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+                </div>
+                <div class="pt-2">
+                    <button type="submit" id="bulkSubmitBtn" class="w-full py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold rounded-lg transition shadow-md">
+                        Tüm Linkleri Toplu Takibe Al
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
     <!-- Add Target Modal -->
     <div id="addTargetModal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
         <div class="bg-gray-900 border border-gray-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">

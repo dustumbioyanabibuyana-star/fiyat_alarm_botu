@@ -1248,6 +1248,20 @@ class PriceTrackerEngine:
                 return True
             current = max(1, getattr(self, "current_cycle", 1))
             return ((current - 1) % interval) == 0
+
+        # Tiered Polling Support: VIP runs every cycle; relaxed runs every 3; custom standard runs by interval
+        tier = str(item.get("tier") or "").lower()
+        if tier == "vip":
+            return True
+        elif tier == "relaxed":
+            interval = int(item.get("cycle_interval") or 3)
+            current = max(1, getattr(self, "current_cycle", 1))
+            return ((current - 1) % interval) == 0
+        elif tier == "standard" and item.get("cycle_interval"):
+            interval = int(item.get("cycle_interval") or 2)
+            current = max(1, getattr(self, "current_cycle", 1))
+            return ((current - 1) % interval) == 0
+
         return True
 
 

@@ -184,9 +184,21 @@ class BaseScraper(ABC):
         self.session = session or requests.Session()
 
     def fetch_html(self, url: str, headers: Optional[dict] = None) -> str:
-        """Fetches raw HTML string from a URL using configured headers."""
-        req_headers = {**self.DEFAULT_HEADERS, **(headers or {})}
-        resp = self.session.get(url, headers=req_headers, timeout=12)
+        """Fetches raw HTML string from a URL with dynamic stealth referer and client hints."""
+        dynamic_ref = get_dynamic_referer(url)
+        stealth_headers = {
+            **self.DEFAULT_HEADERS,
+            "Referer": dynamic_ref,
+            "Sec-Ch-Ua": '"Chromium";v="131", "Google Chrome";v="131", "Not_A Brand";v="24"',
+            "Sec-Ch-Ua-Mobile": "?0",
+            "Sec-Ch-Ua-Platform": '"Windows"',
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-User": "?1",
+            **(headers or {}),
+        }
+        resp = self.session.get(url, headers=stealth_headers, timeout=12)
         resp.raise_for_status()
         return resp.text
 
@@ -212,3 +224,93 @@ class BaseScraper(ABC):
     def clean_price(self, price_str: str) -> float:
         """Cleans and parses a Turkish retail price string into float."""
         raise NotImplementedError
+
+import time
+import random
+import urllib.parse
+from typing import Dict, Tuple, Optional
+import threading
+
+class DomainCircuitBreaker:
+    """
+    Thread-safe circuit breaker preventing bot bans by enforcing soft backoff cooldowns
+    when anti-bot challenges (403, 429, CAPTCHA) are detected on a retail domain.
+    """
+    _instance = None
+    _lock = threading.Lock()
+
+    def __new__(cls):
+        with cls._lock:
+            if cls._instance is None:
+                cls._instance = super(DomainCircuitBreaker, cls).__new__(cls)
+                cls._instance._domain_failures = {}
+                cls._instance._domain_cooldowns = {}
+        return cls._instance
+
+    def record_success(self, domain: str) -> None:
+        """Resets failure counter on successful page retrieval."""
+        with self._lock:
+            self._domain_failures[domain] = 0
+            self._domain_cooldowns.pop(domain, None)
+
+    def record_failure(self, domain: str, error_msg_or_status: str, cooldown_seconds: int = 45) -> bool:
+        """
+        Records a challenge or rate-limit. If threshold (2 failures) is met,
+        opens circuit and trips cooldown.
+        Returns True if circuit tripped.
+        """
+        with self._lock:
+            count = self._domain_failures.get(domain, 0) + 1
+            self._domain_failures[domain] = count
+            if count >= 2:
+                until = time.time() + cooldown_seconds
+                self._domain_cooldowns[domain] = until
+                return True
+            return False
+
+    def is_available(self, domain: str) -> Tuple[bool, int]:
+        """
+        Checks if domain is healthy or in cooldown.
+        Returns (is_available, remaining_cooldown_seconds).
+        """
+        with self._lock:
+            cooldown_until = self._domain_cooldowns.get(domain, 0.0)
+            now = time.time()
+            if now < cooldown_until:
+                remaining = int(cooldown_until - now) + 1
+                return False, remaining
+            if domain in self._domain_cooldowns:
+                self._domain_cooldowns.pop(domain, None)
+                self._domain_failures[domain] = 0
+            return True, 0
+
+
+def get_dynamic_referer(target_url: str) -> str:
+    """
+    Generates realistic, organic HTTP Referer headers mimicking natural human navigation
+    (e.g., coming from Google search or the retailer's homepage).
+    """
+    try:
+        parsed = urllib.parse.urlparse(target_url)
+        domain = parsed.netloc.lower()
+        if not domain:
+            return "https://www.google.com.tr/"
+
+        # Extract search keywords if available
+        qs = urllib.parse.parse_qs(parsed.query)
+        kw = qs.get("k", [""])[0] or qs.get("q", [""])[0] or ""
+
+        # 40% probability: Google Search referer
+        if random.random() < 0.40 and kw:
+            clean_kw = urllib.parse.quote_plus(kw)
+            return f"https://www.google.com.tr/search?q={clean_kw}"
+
+        # 40% probability: Retailer root homepage
+        if random.random() < 0.70:
+            return f"{parsed.scheme}://{domain}/"
+
+        # 20% probability: Category or search listing
+        return f"{parsed.scheme}://{domain}/"
+    except Exception:
+        return "https://www.google.com.tr/"
+
