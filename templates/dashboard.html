@@ -20,6 +20,62 @@
                 }
             }
         }
+
+        let isGamingMode = {% if gaming_mode.active %}true{% else %}false{% endif %};
+
+        async function toggleGamingMode() {
+            if (isGamingMode) {
+                const res = await fetch('/api/gaming-mode', { method: 'DELETE' });
+                const data = await res.json();
+                if (data.success) {
+                    isGamingMode = false;
+                    updateGamingUI(false, 0);
+                }
+            } else {
+                const res = await fetch('/api/gaming-mode', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ duration_minutes: 60 })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    isGamingMode = true;
+                    updateGamingUI(true, data.remaining_minutes || 60);
+                }
+            }
+        }
+
+        function updateGamingUI(active, rem) {
+            const badge = document.getElementById('scanStatusBadge');
+            const dot = document.getElementById('scanStatusDot');
+            const text = document.getElementById('scanStatusText');
+            const btn = document.getElementById('gamingModeBtn');
+            const btnText = document.getElementById('gamingBtnText');
+
+            if (active) {
+                badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-amber-950 text-amber-400 border border-amber-800';
+                dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+                text.innerText = `🎮 Oyun Modu Aktif (${rem} dk kaldı)`;
+                btn.className = 'px-3.5 py-1.5 bg-amber-700 hover:bg-amber-600 text-white text-xs font-medium rounded-lg transition flex items-center gap-1.5 shadow-sm';
+                btnText.innerText = 'Normal Moda Dön';
+            } else {
+                badge.className = 'inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-950 text-emerald-400 border border-emerald-800';
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+                text.innerText = 'Canlı Tarama Aktif';
+                btn.className = 'px-3.5 py-1.5 bg-gray-800 hover:bg-gray-700 text-amber-300 border border-amber-800/60 text-xs font-medium rounded-lg transition flex items-center gap-1.5 shadow-sm';
+                btnText.innerText = 'Oyun Modu (1 Saat)';
+            }
+        }
+
+        setInterval(async () => {
+            try {
+                const res = await fetch('/api/gaming-mode');
+                const data = await res.json();
+                isGamingMode = data.active;
+                updateGamingUI(data.active, data.remaining_minutes);
+            } catch (e) {}
+        }, 10000);
+
     </script>
     <style>
         body { background-color: #0b0f17; color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; }
@@ -37,10 +93,13 @@
                 <p class="text-sm text-gray-400 mt-1">Donanım ve hazır sistem fiyat avcısı canlı istatistik ve yönetim arayüzü</p>
             </div>
             <div class="flex items-center gap-3">
-                <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-950 text-emerald-400 border border-emerald-800">
-                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                    Canlı Tarama Aktif
+                <span id="scanStatusBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium {% if gaming_mode.active %}bg-amber-950 text-amber-400 border border-amber-800{% else %}bg-emerald-950 text-emerald-400 border border-emerald-800{% endif %}">
+                    <span id="scanStatusDot" class="w-2 h-2 rounded-full {% if gaming_mode.active %}bg-amber-400 animate-pulse{% else %}bg-emerald-400 animate-pulse{% endif %}"></span>
+                    <span id="scanStatusText">{% if gaming_mode.active %}🎮 Oyun Modu Aktif ({{ gaming_mode.remaining_minutes }} dk kaldı){% else %}Canlı Tarama Aktif{% endif %}</span>
                 </span>
+                <button id="gamingModeBtn" onclick="toggleGamingMode()" class="px-3.5 py-1.5 {% if gaming_mode.active %}bg-amber-700 hover:bg-amber-600 text-white{% else %}bg-gray-800 hover:bg-gray-700 text-amber-300 border border-amber-800/60{% endif %} text-xs font-medium rounded-lg transition flex items-center gap-1.5 shadow-sm">
+                    <span>🎮</span> <span id="gamingBtnText">{% if gaming_mode.active %}Normal Moda Dön{% else %}Oyun Modu (1 Saat){% endif %}</span>
+                </button>
                 <button onclick="refreshData()" class="px-3.5 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 text-xs font-medium rounded-lg border border-gray-700 transition">
                     🔄 Yenile
                 </button>

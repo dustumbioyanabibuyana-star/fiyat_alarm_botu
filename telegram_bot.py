@@ -122,8 +122,35 @@ class TelegramBotService:
             return self._cmd_firsatlar(args)
         elif cmd in ("/ozet", "/özet"):
             return self._cmd_ozet()
+        elif cmd in ("/oyun", "/game"):
+            return self._cmd_oyun(args)
+        elif cmd in ("/normal", "/tam_tarama"):
+            return self._cmd_normal()
         else:
             return f"❓ Bilinmeyen komut: <code>{html.escape(cmd)}</code>\nKullanılabilir komutlar için: /yardim"
+
+    def _cmd_oyun(self, args: List[str]) -> str:
+        if not self.engine:
+            return "⚠️ Bot motoruna erişilemedi."
+        mins = 60
+        if args and args[0].isdigit():
+            mins = min(480, max(5, int(args[0])))
+        self.engine.set_gaming_mode(mins)
+        return (
+            f"🎮 <b>OYUN MODU AKTİF EDİLDİ ({mins} Dakika)</b>\n\n"
+            "🛡️ <b>İnternet Hattı Korumada:</b> Ağır kategori taramaları geçici olarak askıya alındı.\n"
+            "⚡ PUBG/oyun sırasında pinginizin oynamaması için sadece kritik VIP hedefler taranıyor.\n\n"
+            "Normal moda erken dönmek için: <code>/normal</code>"
+        )
+
+    def _cmd_normal(self) -> str:
+        if not self.engine:
+            return "⚠️ Bot motoruna erişilemedi."
+        self.engine.clear_gaming_mode()
+        return (
+            "🟢 <b>NORMAL TARAMA MODUNA DÖNÜLDÜ</b>\n\n"
+            "Tüm kategori ve ürün taramaları tam güçle devam ediyor."
+        )
 
     def _cmd_help(self) -> str:
         return (
@@ -133,6 +160,9 @@ class TelegramBotService:
             "• /liste [adet] - Takip edilen son ürünleri ve güncel fiyatlarını listeler.\n"
             "• /ara &lt;kelime&gt; - Veritabanındaki ürünlerde arama yapar (örn: <code>/ara 5090</code>).\n"
             "• /grafik &lt;ürün_id&gt; - Belirtilen ürünün fiyat geçmişi grafiğini görsel olarak çizer.\n\n"
+            "🎮 <b>Oyun & Ağ Koruması:</b>\n"
+            "• /oyun [dakika] - Ağır taramayı durdurup interneti PUBG için korur (varsayılan: 60 dk).\n"
+            "• /normal - Oyun modundan çıkıp tam taramaya döner.\n\n"
             "🎯 <b>Hedef Fiyat & Sniper Alarmları:</b>\n"
             "• /alarm &lt;kelime&gt; &lt;fiyat&gt; - Hedef fiyat alarmı ekler (örn: <code>/alarm 5080 90000</code>).\n"
             "• /alarmlar - Aktif sniper hedef fiyat alarmlarını listeler.\n\n"

@@ -27,6 +27,10 @@ logger = logging.getLogger("fiyat_alarm_botu.web_dashboard")
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
 
+class GamingModeRequest(BaseModel):
+    duration_minutes: int = 60
+
+
 class AddTargetRequest(BaseModel):
     url: str
     target_price: Optional[float] = None
@@ -48,6 +52,12 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
             "stores_count": len(stores),
             "top_discounts": top_discounts,
         }
+        gm_active = bool(engine.is_gaming_mode_active()) if (engine and hasattr(engine, "is_gaming_mode_active")) else False
+        gm_rem = ((engine.get_gaming_mode_remaining_seconds() + 59) // 60) if (gm_active and engine) else 0
+        gaming_mode_info = {
+            "active": gm_active,
+            "remaining_minutes": gm_rem,
+        }
         return templates.TemplateResponse(
             request=request,
             name="dashboard.html",
@@ -55,6 +65,7 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
                 "stats": stats,
                 "stores": stores,
                 "products": all_products[:150],
+                "gaming_mode": gaming_mode_info,
             },
         )
 
@@ -97,6 +108,38 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
         chart_bytes = generate_price_chart(product, history)
         return Response(content=chart_bytes, media_type="image/png")
 
+    @app.get("/api/gaming-mode")
+    async def get_gaming_mode():
+        if not engine or not hasattr(engine, "is_gaming_mode_active"):
+            return {"active": False, "remaining_seconds": 0, "remaining_minutes": 0}
+        active = engine.is_gaming_mode_active()
+        rem_sec = engine.get_gaming_mode_remaining_seconds()
+        return {
+            "active": active,
+            "remaining_seconds": rem_sec,
+            "remaining_minutes": (rem_sec + 59) // 60 if active else 0,
+        }
+
+    @app.post("/api/gaming-mode")
+    async def enable_gaming_mode(req: GamingModeRequest):
+        if not engine or not hasattr(engine, "set_gaming_mode"):
+            raise HTTPException(status_code=503, detail="Bot motoru bagli degil")
+        engine.set_gaming_mode(req.duration_minutes)
+        rem_sec = engine.get_gaming_mode_remaining_seconds()
+        return {
+            "success": True,
+            "active": True,
+            "duration_minutes": req.duration_minutes,
+            "remaining_minutes": (rem_sec + 59) // 60,
+        }
+
+    @app.delete("/api/gaming-mode")
+    async def disable_gaming_mode():
+        if not engine or not hasattr(engine, "clear_gaming_mode"):
+            raise HTTPException(status_code=503, detail="Bot motoru bagli degil")
+        engine.clear_gaming_mode()
+        return {"success": True, "active": False}
+
     @app.post("/api/add")
     async def add_target(req: AddTargetRequest):
         url_clean = req.url.strip()
@@ -138,6 +181,16 @@ def start_dashboard_background(
 ) -> Optional[threading.Thread]:
     """Launches FastAPI web dashboard as a daemon thread."""
     try:
+        import socket
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.settimeout(0.3)
+                if s.connect_ex((host, port)) == 0:
+                    logger.info(f"Web paneli portu ({host}:{port}) zaten aktif/kullanimda.")
+                    return None
+        except Exception:
+            pass
+
         app = create_app(db=db, engine=engine)
         config = uvicorn.Config(app=app, host=host, port=port, log_level="warning", access_log=False)
         server = uvicorn.Server(config)

@@ -386,6 +386,8 @@ class PriceTrackerEngine:
         self.ui = ui if ui is not None else ConsoleDashboard()
         self.last_cycle_duration: float = 0.0
         self.current_cycle: int = 0
+        self.gaming_mode_until: float = 0.0
+        self.global_concurrency_limit: int = 10
         from concurrent.futures import ThreadPoolExecutor
         self.executor = ThreadPoolExecutor(max_workers=128, thread_name_prefix="ScraperWorker")
 
@@ -1366,6 +1368,14 @@ class PriceTrackerEngine:
         self.current_cycle += 1
         was_baseline = self.is_baseline_run
         self._cycle_seen_prices.clear()
+
+        if self.is_gaming_mode_active():
+            rem = (self.get_gaming_mode_remaining_seconds() + 59) // 60
+            logger.info(
+                f"[OYUN MODU AKTIF - {rem} dk kaldi] Ag trafigi PUBG/oyun icin korumada. "
+                f"Tam kategori taramalari askiya alindi, yalnizca VIP hedefler kontrol ediliyor."
+            )
+            return stats
         self._unchanged_urls = []
 
         # 1. Category Listing Pages (Interleaved across retailers; respects periodic discovery intervals)
@@ -1510,6 +1520,28 @@ class PriceTrackerEngine:
 
         return stats
 
+    
+    def is_gaming_mode_active(self) -> bool:
+        """Checks whether gaming bandwidth protection mode is currently active."""
+        return time.time() < self.gaming_mode_until
+
+    def set_gaming_mode(self, duration_minutes: int = 60) -> float:
+        """Enables gaming mode: suspends heavy catalog scans to reserve 100% bandwidth for low-ping gaming."""
+        self.gaming_mode_until = time.time() + (duration_minutes * 60)
+        logger.info(f"[OYUN MODU AKTIF] Bot {duration_minutes} dakika boyunca sessiz/VIP moduna alindi.")
+        return self.gaming_mode_until
+
+    def clear_gaming_mode(self) -> None:
+        """Disables gaming mode and returns bot to full scanning mode."""
+        self.gaming_mode_until = 0.0
+        logger.info("[OYUN MODU KAPATILDI] Bot normal tam tarama moduna dondu.")
+
+    def get_gaming_mode_remaining_seconds(self) -> int:
+        """Returns remaining seconds for gaming mode, or 0 if inactive."""
+        if not self.is_gaming_mode_active():
+            return 0
+        return max(0, int(self.gaming_mode_until - time.time()))
+
     async def run_cycle_async(self, max_concurrency_per_domain: int = 2) -> Dict[str, int]:
         """
         Executes a single end-to-end scanning cycle asynchronously (v2 Turbo Engine):
@@ -1532,6 +1564,19 @@ class PriceTrackerEngine:
 
         was_baseline = self.is_baseline_run
         self._cycle_seen_prices.clear()
+
+        if self.is_gaming_mode_active():
+            rem = (self.get_gaming_mode_remaining_seconds() + 59) // 60
+            logger.info(
+                f"[OYUN MODU AKTIF - {rem} dk kaldi] Ag trafigi PUBG/oyun icin korumada. "
+                f"Agir kategori taramasi askiya alindi, yalnizca VIP hedefler kontrol ediliyor."
+            )
+            vip_stats = await self.run_vip_fastlane_async()
+            stats["duration_seconds"] = time.time() - cycle_start
+            stats["scanned_products"] = vip_stats.get("scanned", 0)
+            stats["price_drops"] = vip_stats.get("drops", 0)
+            stats["errors"] = vip_stats.get("errors", 0)
+            return stats
 
         # High-performance in-memory product cache for O(1) lookups
         try:
@@ -1565,6 +1610,8 @@ class PriceTrackerEngine:
             return None
 
         domain_semaphores: Dict[str, asyncio.Semaphore] = {}
+        global_concurrency = getattr(self, "global_concurrency_limit", 10)
+        global_semaphore = asyncio.Semaphore(global_concurrency)
 
         def _get_domain(u: str) -> str:
             try:
@@ -1616,8 +1663,9 @@ class PriceTrackerEngine:
             try:
                 active_scraper = self.get_scraper_for_url(url)
                 sess = _get_session_for_domain(domain)
-                async with sem:
-                    html = await active_scraper.fetch_html_async(url, session=sess)
+                async with global_semaphore:
+                    async with sem:
+                        html = await active_scraper.fetch_html_async(url, session=sess)
 
                 products = await loop.run_in_executor(executor, active_scraper.parse_category_page, html)
 
@@ -1669,8 +1717,9 @@ class PriceTrackerEngine:
             try:
                 active_scraper = self.get_scraper_for_url(url)
                 sess = _get_session_for_domain(domain)
-                async with sem:
-                    html = await active_scraper.fetch_html_async(url, session=sess)
+                async with global_semaphore:
+                    async with sem:
+                        html = await active_scraper.fetch_html_async(url, session=sess)
 
                 def _parse_prod():
                     return active_scraper.parse_product_page(html, url=url) if html else None
