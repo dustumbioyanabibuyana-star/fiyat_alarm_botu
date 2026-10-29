@@ -8,6 +8,10 @@ from .itopya import ItopyaScraper
 from .gaming_gen import GamingGenScraper
 from .tebilon import TebilonScraper
 from .sinerji import SinerjiScraper
+from .hepsiburada import HepsiburadaScraper
+from .trendyol import TrendyolScraper
+from .n11 import N11Scraper
+from .idefix import IdefixScraper
 
 __all__ = [
     "BaseScraper",
@@ -21,4 +25,8 @@ __all__ = [
     "GamingGenScraper",
     "TebilonScraper",
     "SinerjiScraper",
+    "HepsiburadaScraper",
+    "TrendyolScraper",
+    "N11Scraper",
+    "IdefixScraper",
 ]

@@ -262,3 +262,73 @@ class TestScraperRoutingAndDomains:
         assert "tebilon.com" in domains
         assert "sinerji.gen.tr" in domains
         assert "itopya.com" in domains
+
+
+# =============================================================================
+# TRENDYOL, N11, IDEFIX TESTS
+# =============================================================================
+
+from scrapers.trendyol import TrendyolScraper
+from scrapers.n11 import N11Scraper
+from scrapers.idefix import IdefixScraper
+
+class TestTrendyolScraper:
+    def test_clean_price(self):
+        s = TrendyolScraper()
+        assert s.clean_price("16.219,00 TL") == 16219.0
+        assert s.clean_price("1.499 TL") == 1499.0
+
+    def test_parse_product_page(self):
+        s = TrendyolScraper()
+        html = '''
+        <html>
+            <h1 class="pr-new-br">Wooting 80HE TenZ Klavye</h1>
+            <script>{"discountedPrice":{"value":16219.0}}</script>
+            <button class="add-to-basket">Sepete Ekle</button>
+        </html>
+        '''
+        p = s.parse_product_page(html, "https://www.trendyol.com/test-p-123")
+        assert p is not None
+        assert p.title == "Wooting 80HE TenZ Klavye"
+        assert p.normal_price == 16219.0
+        assert p.is_in_stock is True
+
+class TestN11Scraper:
+    def test_clean_price(self):
+        s = N11Scraper()
+        assert s.clean_price("16.043,88 TL") == 16043.88
+
+    def test_parse_product_page(self):
+        s = N11Scraper()
+        html = '''
+        <html>
+            <h1 class="proName">Wooting 80HE TenZ Takeover</h1>
+            <div data-price="16043.88"></div>
+            <button class="btnAddBasket">Sepete Ekle</button>
+        </html>
+        '''
+        p = s.parse_product_page(html, "https://www.n11.com/urun/test-123")
+        assert p is not None
+        assert p.title == "Wooting 80HE TenZ Takeover"
+        assert p.normal_price == 16043.88
+        assert p.is_in_stock is True
+
+class TestIdefixScraper:
+    def test_clean_price(self):
+        s = IdefixScraper()
+        assert s.clean_price("16.129,00 TL") == 16129.0
+
+    def test_parse_product_page(self):
+        s = IdefixScraper()
+        html = '''
+        <html>
+            <h1 class="product-title">Wooting 80HE TenZ idefix</h1>
+            <div data-price="16129.0"></div>
+            <button class="add-to-cart">Sepete Ekle</button>
+        </html>
+        '''
+        p = s.parse_product_page(html, "https://www.idefix.com/test-p-123")
+        assert p is not None
+        assert p.title == "Wooting 80HE TenZ idefix"
+        assert p.normal_price == 16129.0
+        assert p.is_in_stock is True

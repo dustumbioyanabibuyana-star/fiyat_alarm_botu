@@ -465,7 +465,11 @@ categories:
 # Doğrudan Ürün Linkleri (İşlemciler, Özel Monitörler, Özel Sistemler, Özel RAM'ler)
 products:
 
-  # Wooting 80HE TenZ Takeover - Özel 1 TL Hassasiyetli VIP Takip
+  # Wooting 80HE TenZ Takeover - Tüm Türkiye E-Ticaret Siteleri Özel 1 TL Hassasiyetli VIP Takip
+  - url: "https://www.laptop.com.tr/urun/524048/wooting-80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye/"
+    category: "Klavye"
+    min_drop_tl: 1.0
+
   - url: "https://www.gaming.gen.tr/urun/898005/wooting-80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye/"
     category: "Klavye"
     min_drop_tl: 1.0
@@ -475,6 +479,22 @@ products:
     min_drop_tl: 1.0
 
   - url: "https://www.hepsiburada.com/wooting-80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye-pm-HBC0000DFMZHM"
+    category: "Klavye"
+    min_drop_tl: 1.0
+
+  - url: "https://www.trendyol.com/wooting/80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye-p-1120981725"
+    category: "Klavye"
+    min_drop_tl: 1.0
+
+  - url: "https://www.n11.com/urun/wooting-80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye-129309249"
+    category: "Klavye"
+    min_drop_tl: 1.0
+
+  - url: "https://www.teknosa.com/wooting-80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye-p-788403019"
+    category: "Klavye"
+    min_drop_tl: 1.0
+
+  - url: "https://www.idefix.com/wooting-80he-tenz-takeover-lekker-hall-effect-analog-manyetik-switch-gaming-klavye-p-22087998"
     category: "Klavye"
     min_drop_tl: 1.0
 

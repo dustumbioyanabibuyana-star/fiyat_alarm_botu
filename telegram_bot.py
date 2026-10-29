@@ -56,6 +56,10 @@ class TelegramBotService:
         "tebilon.com",
         "sinerji.gen.tr",
         "hepsiburada.com",
+        "trendyol.com",
+        "n11.com",
+        "idefix.com",
+        "laptop.com.tr",
     ]
 
     def __init__(

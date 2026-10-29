@@ -45,6 +45,9 @@ if __package__:
     from .scrapers.tebilon import TebilonScraper
     from .scrapers.sinerji import SinerjiScraper
     from .scrapers.hepsiburada import HepsiburadaScraper
+    from .scrapers.trendyol import TrendyolScraper
+    from .scrapers.n11 import N11Scraper
+    from .scrapers.idefix import IdefixScraper
 else:
     from database import Database
     from notifier import TelegramNotifier
@@ -61,6 +64,9 @@ else:
     from scrapers.tebilon import TebilonScraper
     from scrapers.sinerji import SinerjiScraper
     from scrapers.hepsiburada import HepsiburadaScraper
+    from scrapers.trendyol import TrendyolScraper
+    from scrapers.n11 import N11Scraper
+    from scrapers.idefix import IdefixScraper
 
 logger = logging.getLogger("fiyat_alarm_botu.main")
 
@@ -413,6 +419,9 @@ class PriceTrackerEngine:
         self.tebilon_scraper = TebilonScraper()
         self.sinerji_scraper = SinerjiScraper()
         self.hepsiburada_scraper = HepsiburadaScraper()
+        self.trendyol_scraper = TrendyolScraper()
+        self.n11_scraper = N11Scraper()
+        self.idefix_scraper = IdefixScraper()
 
         # Notifier initialization
         if notifier is not None:
@@ -622,6 +631,14 @@ class PriceTrackerEngine:
             return self.sinerji_scraper
         if "hepsiburada.com" in url_lower:
             return self.hepsiburada_scraper
+        if "trendyol.com" in url_lower:
+            return self.trendyol_scraper
+        if "n11.com" in url_lower:
+            return self.n11_scraper
+        if "idefix.com" in url_lower:
+            return self.idefix_scraper
+        if "laptop.com.tr" in url_lower:
+            return self.gaming_gen_scraper
         return self.vatan_scraper
 
     def _load_config(self, config_path: str) -> None:
@@ -1230,6 +1247,14 @@ class PriceTrackerEngine:
             return "Sinerji"
         if "hepsiburada" in u:
             return "Hepsiburada"
+        if "trendyol" in u:
+            return "Trendyol"
+        if "n11.com" in u:
+            return "N11"
+        if "idefix" in u:
+            return "idefix"
+        if "laptop.com.tr" in u:
+            return "Laptop.com.tr"
         return "Vatan"
 
     def is_target_due(self, item: Any) -> bool:
