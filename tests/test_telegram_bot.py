@@ -123,7 +123,7 @@ def test_cmd_ekle_product_valid(bot_service, temp_tg_db):
 
 def test_cmd_ekle_invalid_url(bot_service):
     """Verifies rejection of unsupported store URLs."""
-    reply = bot_service.handle_message(chat_id="12345678", text="/ekle https://www.trendyol.com/urun-123")
+    reply = bot_service.handle_message(chat_id="12345678", text="/ekle https://www.ebay.com/itm-123")
     assert "desteklenmeyen" in reply.lower() or "geçersiz" in reply.lower()
 
 

@@ -6,7 +6,7 @@ Handles storage of products, price history, lowest price tracking, and price dro
 import os
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple, Any, Union
 
 
@@ -147,6 +147,10 @@ class Database:
                 cursor.execute("ALTER TABLE products ADD COLUMN coupon_discount REAL DEFAULT 0.0;")
             if "coupon_description" not in cols:
                 cursor.execute("ALTER TABLE products ADD COLUMN coupon_description TEXT DEFAULT '';")
+            if "last_alerted_price" not in cols:
+                cursor.execute("ALTER TABLE products ADD COLUMN last_alerted_price REAL DEFAULT NULL;")
+            if "last_alerted_at" not in cols:
+                cursor.execute("ALTER TABLE products ADD COLUMN last_alerted_at TIMESTAMP DEFAULT NULL;")
 
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_url ON products(url);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_product_id ON price_history(product_id);")
@@ -209,6 +213,45 @@ class Database:
             cursor = conn.cursor()
             cursor.executemany("UPDATE products SET last_checked_at = ? WHERE url = ?", [(now_str, u) for u in urls])
             conn.commit()
+
+    def record_alert(self, product_id_or_url: Union[int, str], price: float) -> None:
+        """Records an alert event timestamp and price for deduplication / cooldown."""
+        now_str = datetime.now().isoformat()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if isinstance(product_id_or_url, int):
+                cursor.execute(
+                    "UPDATE products SET last_alerted_price = ?, last_alerted_at = ? WHERE id = ?",
+                    (float(price), now_str, product_id_or_url)
+                )
+            else:
+                cursor.execute(
+                    "UPDATE products SET last_alerted_price = ?, last_alerted_at = ? WHERE url = ?",
+                    (float(price), now_str, str(product_id_or_url))
+                )
+            conn.commit()
+
+    def get_last_alert(self, product_id_or_url: Union[int, str]) -> Optional[Dict[str, Any]]:
+        """Retrieves last alerted price and timestamp for a product."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if isinstance(product_id_or_url, int):
+                cursor.execute(
+                    "SELECT last_alerted_price, last_alerted_at FROM products WHERE id = ?",
+                    (product_id_or_url,)
+                )
+            else:
+                cursor.execute(
+                    "SELECT last_alerted_price, last_alerted_at FROM products WHERE url = ?",
+                    (str(product_id_or_url),)
+                )
+            row = cursor.fetchone()
+            if row and row["last_alerted_price"] is not None and row["last_alerted_at"]:
+                return {
+                    "price": float(row["last_alerted_price"]),
+                    "alerted_at": row["last_alerted_at"],
+                }
+            return None
 
     def get_all_products(self) -> List[Dict[str, Any]]:
         """Returns all products in database."""
@@ -360,12 +403,21 @@ class Database:
                     product_id
                 ))
 
-                # Record history only if valid price changed
+                # Record history only if valid price changed and avoid micro-flapping churn
                 if has_valid_price and effective_price != old_current_price:
-                    cursor.execute("""
-                        INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
-                        VALUES (?, ?, ?, ?)
-                    """, (product_id, effective_price, campaign_name, now_str))
+                    cutoff_str = (datetime.now() - timedelta(minutes=10)).isoformat()
+                    cursor.execute(
+                        "SELECT price FROM price_history WHERE product_id = ? AND recorded_at >= ? ORDER BY id DESC LIMIT 5",
+                        (product_id, cutoff_str)
+                    )
+                    recent_prices = [float(r["price"]) for r in cursor.fetchall()]
+                    should_record_history = not any(abs(effective_price - p) < 0.01 for p in recent_prices)
+
+                    if should_record_history:
+                        cursor.execute("""
+                            INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
+                            VALUES (?, ?, ?, ?)
+                        """, (product_id, effective_price, campaign_name, now_str))
 
             conn.commit()
 
@@ -385,6 +437,8 @@ class Database:
                     updated_row["seller"] = seller
                 updated_row["coupon_discount"] = c_disc_val
                 updated_row["coupon_description"] = coupon_description or ""
+                updated_row["last_alerted_price"] = existing["last_alerted_price"] if "last_alerted_price" in existing.keys() else None
+                updated_row["last_alerted_at"] = existing["last_alerted_at"] if "last_alerted_at" in existing.keys() else None
             else:
                 cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
                 row = cursor.fetchone()

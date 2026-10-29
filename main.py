@@ -6,6 +6,7 @@ restock alerts, Telegram notifications, and continuous polling loops.
 
 import argparse
 import asyncio
+from datetime import datetime
 import logging
 import os
 from pathlib import Path
@@ -1090,6 +1091,7 @@ class PriceTrackerEngine:
                         new_price=parsed.effective_price,
                         is_lowest=True,
                     )
+                    self.db.record_alert(updated_row["id"], parsed.effective_price)
                     stats["price_drops"] += 1
                 else:
                     logger.info(f"[Yeni Ürün Taban Kaydı] {parsed.title} ({parsed.effective_price} TL)")
@@ -1134,6 +1136,28 @@ class PriceTrackerEngine:
                     )
 
                     if is_qualified:
+                        # Anti-Spam / Cooldown Gate: Prevent duplicate alerts for the same or higher price within cooldown window
+                        last_alert = self.db.get_last_alert(updated_row["id"])
+                        if last_alert and last_alert.get("price") is not None:
+                            last_alert_p = float(last_alert["price"])
+                            last_alert_t = last_alert.get("alerted_at")
+                            if last_alert_t:
+                                try:
+                                    alert_dt = datetime.fromisoformat(str(last_alert_t))
+                                    elapsed_h = (datetime.now() - alert_dt).total_seconds() / 3600.0
+                                    # If the new price is not genuinely lower than the last alerted price (within 0.50 TL tolerance)
+                                    # and cooldown (6.0 hours) has not expired:
+                                    if new_price >= (last_alert_p - 0.50) and elapsed_h < 6.0:
+                                        elapsed_m = elapsed_h * 60.0
+                                        logger.info(
+                                            f"[BİLDİRİM ENGELLENDİ / COOLDOWN] {parsed.title}: "
+                                            f"{new_price:,.2f} TL için son {elapsed_m:.1f} dakika önce "
+                                            f"zaten bildirim gönderilmişti. Tekrar bildirim engellendi."
+                                        )
+                                        return
+                                except Exception as e:
+                                    logger.debug(f"Cooldown parse hatası: {e}")
+
                         is_lowest = (old_lowest is None or old_lowest <= 0) or (new_price <= old_lowest)
                         self.ui.log_price_drop(
                             title=parsed.title,
@@ -1181,6 +1205,7 @@ class PriceTrackerEngine:
                             is_all_time_low=is_all_time_low,
                             cross_store_matches=cross_store_matches,
                         )
+                        self.db.record_alert(updated_row["id"], new_price)
                         if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
                             try:
                                 self.discord_notifier.send_price_drop(
