@@ -1,0 +1,334 @@
+"""
+Donanım Ayrıştırıcı & Sapma Tespit Motoru (`hardware_parser.py`)
+
+Hazır sistem ("Hazır Sistem", "OEM Paket", "Gaming PC") ve donanım ürün başlıklarından
+anahtar bileşenleri (GPU, CPU, RAM, SSD) ayrıştırır, normalize eder ve konfigürasyon
+değişikliklerini (drift) tespit eder.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def _extract_gpu(text: str) -> Optional[str]:
+    """Başlık/açıklamadan GPU modelini ayrıştırır ve normalize eder."""
+    # 1. NVIDIA RTX
+    rtx_match = re.search(
+        r'\b(?:GeForce\s+)?RTX\s*(\d{4})(?:\s*(Ti\s*Super|Super\s*Ti|Ti|Super))?\b',
+        text,
+        re.IGNORECASE,
+    )
+    if rtx_match:
+        model = rtx_match.group(1)
+        suffix = (rtx_match.group(2) or "").strip().upper()
+        if "TI" in suffix and "SUPER" in suffix:
+            suffix_clean = "TI SUPER"
+        elif "TI" in suffix:
+            suffix_clean = "TI"
+        elif "SUPER" in suffix:
+            suffix_clean = "SUPER"
+        else:
+            suffix_clean = ""
+        return f"RTX {model} {suffix_clean}".strip()
+
+    # 2. NVIDIA GTX
+    gtx_match = re.search(
+        r'\b(?:GeForce\s+)?GTX\s*(\d{3,4})(?:\s*(Ti|Super))?\b',
+        text,
+        re.IGNORECASE,
+    )
+    if gtx_match:
+        model = gtx_match.group(1)
+        suffix = (gtx_match.group(2) or "").strip().upper()
+        if "TI" in suffix:
+            suffix_clean = "TI"
+        elif "SUPER" in suffix:
+            suffix_clean = "SUPER"
+        else:
+            suffix_clean = ""
+        return f"GTX {model} {suffix_clean}".strip()
+
+    # 3. AMD Radeon RX
+    rx_match = re.search(
+        r'\b(?:Radeon\s+)?RX\s*(\d{4})(?:\s*(XTX|XT|GRE))?\b',
+        text,
+        re.IGNORECASE,
+    )
+    if rx_match:
+        model = rx_match.group(1)
+        suffix = (rx_match.group(2) or "").strip().upper()
+        return f"RX {model} {suffix}".strip()
+
+    # 4. Intel Arc
+    arc_match = re.search(
+        r'\b(?:Intel\s+)?Arc\s*([AB]\d{3})\b',
+        text,
+        re.IGNORECASE,
+    )
+    if arc_match:
+        model = arc_match.group(1).upper()
+        return f"Arc {model}"
+
+    return None
+
+
+def _extract_cpu(text: str) -> Optional[str]:
+    """Başlık/açıklamadan CPU modelini ayrıştırır ve normalize eder."""
+    # 1. Intel Core Ultra
+    ultra_match = re.search(
+        r'\b(?:Intel\s+)?Core\s+Ultra\s+([3579])[\s-]+(\d{3}[A-Z]*)\b',
+        text,
+        re.IGNORECASE,
+    )
+    if ultra_match:
+        tier = ultra_match.group(1)
+        model = ultra_match.group(2).upper()
+        return f"Core Ultra {tier} {model}"
+
+    # 2. Intel Core Mobile (örn: i7-13620H, i5-13420H, i9-14900HX)
+    mobile_match = re.search(
+        r'\b(?:Intel\s+)?(?:Core\s+)?i([3579])[\s-]+(\d{4,5}[A-Z]*(?:HX|HK|H|U|HS)[A-Z]*)\b',
+        text,
+        re.IGNORECASE,
+    )
+    if mobile_match:
+        tier = mobile_match.group(1)
+        model = mobile_match.group(2).upper()
+        return f"i{tier}-{model}"
+
+    # 3. Intel Core Desktop (örn: Core i9 14900K, Core i7 14700K, Core i5 14400F, i5 14400F)
+    desktop_intel = re.search(
+        r'\b(?:Intel\s+)?(?:Core\s+)?i([3579])[\s-]+(\d{4,5}[A-Z]*)\b',
+        text,
+        re.IGNORECASE,
+    )
+    if desktop_intel:
+        tier = desktop_intel.group(1)
+        model = desktop_intel.group(2).upper()
+        return f"Core i{tier} {model}"
+
+    # 4. AMD Ryzen (örn: Ryzen 9 9950X, Ryzen 7 7800X3D, R7 7800X3D, R5 7500F)
+    ryzen_match = re.search(
+        r'\b(?:AMD\s+)?(?:Ryzen\s*|R)([3579])[\s-]+(\d{4}(?:X3D|XT|X|GT|G|F|AF)?)\b',
+        text,
+        re.IGNORECASE,
+    )
+    if ryzen_match:
+        tier = ryzen_match.group(1)
+        model = ryzen_match.group(2).upper()
+        return f"Ryzen {tier} {model}"
+
+    return None
+
+
+def _extract_ram(text: str) -> Optional[str]:
+    """Başlık/açıklamadan RAM kapasitesini ve tipini ayrıştırır ve normalize eder."""
+    # Pattern A: Multi-channel explicit, örn: 2x16GB DDR5 veya 2x8GB DDR4 (tek başına belirtilen)
+    multi_alone = re.search(
+        r'\b(\d+)\s*x\s*(\d+)\s*GB(?:\s*\d{4,5}\s*MHz)?\s*(DDR[345])\b',
+        text,
+        re.IGNORECASE,
+    )
+    if multi_alone:
+        count = int(multi_alone.group(1))
+        stick_cap = int(multi_alone.group(2))
+        total = count * stick_cap
+        ddr = multi_alone.group(3).upper()
+        return f"{total} GB {ddr}"
+
+    # Pattern B: Standart veya detaylı RAM örn: "32GB (2x16GB) 6000MHz DDR5", "16GB 5600MHz DDR5", "16 GB DDR5"
+    std_match = re.search(
+        r'\b(\d+)\s*GB\b(?:\s*\([^)]*\))?(?:\s*\d{4,5}\s*MHz)?\s*(DDR[345])\b',
+        text,
+        re.IGNORECASE,
+    )
+    if std_match:
+        capacity = int(std_match.group(1))
+        ddr = std_match.group(2).upper()
+        return f"{capacity} GB {ddr}"
+
+    # Pattern C: DDR tipi olmayan genel RAM örn: "16GB RAM"
+    ram_match = re.search(
+        r'\b(\d+)\s*GB\s+RAM\b',
+        text,
+        re.IGNORECASE,
+    )
+    if ram_match:
+        capacity = int(ram_match.group(1))
+        return f"{capacity} GB"
+
+    return None
+
+
+def _extract_ssd(text: str) -> Optional[str]:
+    """Başlık/açıklamadan SSD kapasitesini ayrıştırır ve normalize eder."""
+    # Pattern A: Kapasite önde, örn: 1 TB SSD, 1TB NVMe M.2 SSD, 500GB SSD
+    lead_match = re.search(
+        r'\b(\d+)\s*(TB|GB)\b(?:\s*(?:NVMe|M\.2|PCIe|Gen\s*[345]|SATA|Plus|Pro|Evo))*'
+        r'(?:\s*(?:NVMe|M\.2|PCIe|Gen\s*[345]|SATA|Plus|Pro|Evo))*\s*(?:SSD|NVMe|M\.2)\b',
+        text,
+        re.IGNORECASE,
+    )
+    if lead_match:
+        raw_val = int(lead_match.group(1))
+        unit = lead_match.group(2).upper()
+        if unit == "GB":
+            if raw_val in (1000, 1024):
+                return "1 TB SSD"
+            if raw_val in (2000, 2048):
+                return "2 TB SSD"
+            if raw_val in (4000, 4096):
+                return "4 TB SSD"
+            if raw_val >= 120:
+                return f"{raw_val} GB SSD"
+        elif unit == "TB":
+            return f"{raw_val} TB SSD"
+
+    # Pattern B: SSD etiketi önde, örn: SSD 1TB, NVMe 500GB
+    trail_match = re.search(
+        r'\b(?:SSD|NVMe|M\.2)\s+(\d+)\s*(TB|GB)\b',
+        text,
+        re.IGNORECASE,
+    )
+    if trail_match:
+        raw_val = int(trail_match.group(1))
+        unit = trail_match.group(2).upper()
+        if unit == "GB":
+            if raw_val in (1000, 1024):
+                return "1 TB SSD"
+            if raw_val in (2000, 2048):
+                return "2 TB SSD"
+            if raw_val in (4000, 4096):
+                return "4 TB SSD"
+            if raw_val >= 120:
+                return f"{raw_val} GB SSD"
+        elif unit == "TB":
+            return f"{raw_val} TB SSD"
+
+    return None
+
+
+def extract_hardware_spec(title: str, description: str = "") -> Dict[str, Any]:
+    """
+    Ürün başlığı ve açıklamasından temel donanım bileşenlerini (GPU, CPU, RAM, SSD)
+    ayrıştırır ve kanonik imza (`raw_signature`) üretir.
+
+    Returns:
+        {
+            "gpu": Optional[str],
+            "cpu": Optional[str],
+            "ram": Optional[str],
+            "ssd": Optional[str],
+            "raw_signature": str
+        }
+    """
+    text = f"{title or ''} {description or ''}".strip()
+    if not text:
+        return {
+            "gpu": None,
+            "cpu": None,
+            "ram": None,
+            "ssd": None,
+            "raw_signature": "",
+        }
+
+    gpu = _extract_gpu(text)
+    cpu = _extract_cpu(text)
+    ram = _extract_ram(text)
+    ssd = _extract_ssd(text)
+
+    # Kanonik imza oluştur (yalnızca tespit edilen parçaları birleştir)
+    signature_parts: List[str] = []
+    if gpu:
+        signature_parts.append(f"GPU:{gpu}")
+    if cpu:
+        signature_parts.append(f"CPU:{cpu}")
+    if ram:
+        signature_parts.append(f"RAM:{ram}")
+    if ssd:
+        signature_parts.append(f"SSD:{ssd}")
+
+    raw_signature = "|".join(signature_parts)
+
+    return {
+        "gpu": gpu,
+        "cpu": cpu,
+        "ram": ram,
+        "ssd": ssd,
+        "raw_signature": raw_signature,
+    }
+
+
+def detect_hardware_drift(
+    old_spec: Optional[Dict[str, Any]],
+    new_spec: Dict[str, Any],
+) -> Tuple[bool, List[str]]:
+    """
+    Eski ve yeni donanım spesifikasyonlarını karşılaştırarak konfigürasyon sapmasını (drift) tespit eder.
+
+    Kural:
+    - `old_spec` None, boş veya temel donanım (GPU/CPU) içermiyorsa drift False döner.
+    - GPU veya CPU değişimi konfigürasyon değişikliğidir (drift=True).
+    - RAM veya SSD değişimi konfigürasyon değişikliğidir (drift=True).
+
+    Returns:
+        (drift_detected: bool, changes: List[str])
+    """
+    if not old_spec or not isinstance(old_spec, dict):
+        return False, []
+    if not new_spec or not isinstance(new_spec, dict):
+        return False, []
+
+    old_gpu = (old_spec.get("gpu") or "").strip()
+    old_cpu = (old_spec.get("cpu") or "").strip()
+
+    # Eski kayıtta geçerli bir GPU veya CPU yoksa sapma karşılaştırması anlamsızdır
+    if not old_gpu and not old_cpu:
+        return False, []
+
+    changes: List[str] = []
+
+    # 1. GPU Değişimi
+    new_gpu = (new_spec.get("gpu") or "").strip()
+    if old_gpu and new_gpu and old_gpu.lower() != new_gpu.lower():
+        changes.append(f"Ekran Kartı: {old_gpu} ➔ {new_gpu}")
+
+    # 2. CPU Değişimi
+    new_cpu = (new_spec.get("cpu") or "").strip()
+    if old_cpu and new_cpu and old_cpu.lower() != new_cpu.lower():
+        changes.append(f"İşlemci: {old_cpu} ➔ {new_cpu}")
+
+    # 3. RAM Değişimi
+    old_ram = (old_spec.get("ram") or "").strip()
+    new_ram = (new_spec.get("ram") or "").strip()
+    if old_ram and new_ram and old_ram.lower() != new_ram.lower():
+        changes.append(f"RAM: {old_ram} ➔ {new_ram}")
+
+    # 4. SSD Değişimi
+    old_ssd = (old_spec.get("ssd") or "").strip()
+    new_ssd = (new_spec.get("ssd") or "").strip()
+    if old_ssd and new_ssd and old_ssd.lower() != new_ssd.lower():
+        changes.append(f"SSD: {old_ssd} ➔ {new_ssd}")
+
+    drift = len(changes) > 0
+    return drift, changes
+
+
+def format_spec_summary(spec: Optional[Dict[str, Any]]) -> str:
+    """
+    Donanım sözlüğünü okunabilir temiz bir özet dizeye dönüştürür.
+    Örnek: "RTX 5070 | Ryzen 5 7500F | 16 GB DDR5 | 1 TB SSD"
+    Eksik bileşenler varsa yalnızca bulunanlar listelenir.
+    """
+    if not spec or not isinstance(spec, dict):
+        return ""
+
+    items: List[str] = []
+    for key in ("gpu", "cpu", "ram", "ssd"):
+        val = spec.get(key)
+        if val and isinstance(val, str) and val.strip():
+            items.append(val.strip())
+
+    return " | ".join(items)

@@ -47,7 +47,7 @@ class MediaMarktScraper(BaseScraper):
     @property
     def cffi_session(self):
         if not hasattr(self._local, "session") or self._local.session is None:
-            self._local.session = cffi_requests.Session(impersonate="chrome124")
+            self._local.session = cffi_requests.Session(impersonate="chrome120")
         return self._local.session
 
     @cffi_session.setter
@@ -72,14 +72,14 @@ class MediaMarktScraper(BaseScraper):
         last_err = None
         for attempt in range(1, 3):
             try:
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=10, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=10)
                 resp.raise_for_status()
                 return resp.text
             except Exception as e:
                 last_err = e
                 # Fallback to standard requests (uses Windows OS native DNS resolver)
                 try:
-                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=8, verify=False)
+                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=8)
                     resp.raise_for_status()
                     return resp.text
                 except Exception as inner_e:
@@ -87,7 +87,7 @@ class MediaMarktScraper(BaseScraper):
 
                 # Reset curl session for next attempt
                 try:
-                    self.cffi_session = cffi_requests.Session(impersonate="chrome124")
+                    self.cffi_session = cffi_requests.Session(impersonate="chrome120")
                 except Exception:
                     pass
 

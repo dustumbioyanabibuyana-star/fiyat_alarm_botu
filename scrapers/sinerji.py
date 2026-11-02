@@ -46,7 +46,7 @@ class SinerjiScraper(BaseScraper):
         if not HAS_CURL_CFFI:
             return None
         if not hasattr(self._local, "session") or self._local.session is None:
-            self._local.session = cffi_requests.Session(impersonate="chrome124")
+            self._local.session = cffi_requests.Session(impersonate="chrome120")
         return self._local.session
 
     @cffi_session.setter
@@ -71,7 +71,7 @@ class SinerjiScraper(BaseScraper):
             return resp.text
 
         if HAS_CURL_CFFI and self.cffi_session:
-            profiles = ["chrome124", "chrome120", "safari17_0"]
+            profiles = ["chrome120", "safari17_0", "chrome119"]
             last_err = None
             for attempt in range(1, 3):
                 try:

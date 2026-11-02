@@ -35,7 +35,7 @@ class VatanScraper(BaseScraper):
     @property
     def cffi_session(self):
         if not hasattr(self._local, "session") or self._local.session is None:
-            self._local.session = cffi_requests.Session(impersonate="chrome124")
+            self._local.session = cffi_requests.Session(impersonate="chrome120")
         return self._local.session
 
     @cffi_session.setter

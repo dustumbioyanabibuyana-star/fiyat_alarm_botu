@@ -49,7 +49,7 @@ class IncehesapScraper(BaseScraper):
     @property
     def cffi_session(self):
         if not hasattr(self._local, "session") or self._local.session is None:
-            self._local.session = cffi_requests.Session(impersonate="chrome124")
+            self._local.session = cffi_requests.Session(impersonate="chrome120")
         return self._local.session
 
     @cffi_session.setter
@@ -74,7 +74,7 @@ class IncehesapScraper(BaseScraper):
             resp.raise_for_status()
             return resp.text
 
-        profiles = ["chrome124", "chrome120", "safari17_0"]
+        profiles = ["chrome120", "safari17_0", "chrome119"]
         last_err = None
         for attempt in range(1, 3):
             try:

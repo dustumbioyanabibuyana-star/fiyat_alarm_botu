@@ -2,6 +2,7 @@ import pytest
 from unittest.mock import MagicMock
 from fiyat_alarm_botu.scrapers.hepsiburada import HepsiburadaScraper
 from fiyat_alarm_botu.scrapers.amazon import AmazonScraper
+from fiyat_alarm_botu.scrapers.trendyol import TrendyolScraper
 from fiyat_alarm_botu.database import Database
 from fiyat_alarm_botu.notifier import TelegramNotifier
 
@@ -70,6 +71,48 @@ class TestSellerDetectionAndBadges:
         assert prod is not None
         assert prod.seller == "DFS Bilgisayar"
 
+    def test_trendyol_seller_extraction_marketplace(self):
+        scraper = TrendyolScraper()
+        html = """
+        <html>
+        <head><title>Corsair Vengeance DDR5</title></head>
+        <body>
+        <h1>Corsair Vengeance RGB DDR5 32GB</h1>
+        <div class="prc-dsc">83.625,86 TL</div>
+        <script>
+        window["__PRODUCT_DETAIL_APP_INITIAL_STATE__"] = {
+            "product": {
+                "name": "Corsair Vengeance RGB DDR5 32GB",
+                "price": {"discountedPrice": {"value": 83625.86}},
+                "merchant": {"id": 1238994, "name": "E&D Collection"}
+            }
+        };
+        </script>
+        <span class="product_merchant">E&D Collection</span>
+        <script type="application/json">{"product_merchant": "E&D Collection"}</script>
+        </body>
+        </html>
+        """
+        prod = scraper.parse_product_page(html, "https://www.trendyol.com/item-test-ram-p-12345")
+        assert prod is not None
+        assert prod.seller == "E&D Collection"
+
+    def test_trendyol_seller_extraction_official(self):
+        scraper = TrendyolScraper()
+        html = """
+        <html>
+        <head><title>Apple iPhone</title></head>
+        <body>
+        <h1>Apple iPhone 15 128GB</h1>
+        <div class="prc-dsc">54.999,00 TL</div>
+        <script>{"product_merchant": "Trendyol"}</script>
+        </body>
+        </html>
+        """
+        prod = scraper.parse_product_page(html, "https://www.trendyol.com/item-test-iphone-p-99999")
+        assert prod is not None
+        assert prod.seller == "Trendyol"
+
     def test_database_seller_persistence(self, tmp_path):
         db_file = str(tmp_path / "test_seller.db")
         db = Database(db_file)
@@ -111,7 +154,16 @@ class TestSellerDetectionAndBadges:
         assert "Pazaryeri Satıcısı" in badge_amz_mp
         assert "DFS Bilgisayar" in badge_amz_mp
 
-        # 5. Check format_price_drop_message output
+        # 5. Trendyol Official
+        badge_ty_off = notifier._format_seller_badge("Trendyol", "Trendyol")
+        assert "Resmi Satıcı" in badge_ty_off
+
+        # 6. Trendyol Marketplace
+        badge_ty_mp = notifier._format_seller_badge("Trendyol", "E&D Collection")
+        assert "Pazaryeri Satıcısı" in badge_ty_mp
+        assert "E&amp;D Collection" in badge_ty_mp
+
+        # 7. Check format_price_drop_message output
         prod_data = {
             "title": "MSI RTX 5070",
             "url": "https://www.hepsiburada.com/msi-5070",

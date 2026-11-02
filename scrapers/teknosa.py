@@ -25,6 +25,7 @@ class TeknosaScraper(BaseScraper):
     """Scraper implementation for Teknosa (teknosa.com) with Cloudflare bypass."""
 
     BASE_URL = "https://www.teknosa.com"
+    PROFILES = ["chrome131", "safari17_0", "chrome124"]
 
     def __init__(self, session=None) -> None:
         super().__init__()
@@ -33,7 +34,7 @@ class TeknosaScraper(BaseScraper):
     @property
     def cffi_session(self):
         if not hasattr(self._local, "session") or self._local.session is None:
-            self._local.session = cffi_requests.Session(impersonate="chrome124")
+            self._local.session = cffi_requests.Session(impersonate="chrome131")
         return self._local.session
 
     @cffi_session.setter
@@ -43,7 +44,13 @@ class TeknosaScraper(BaseScraper):
         self._local.session = val
 
     def fetch_html(self, url: str, headers: Optional[dict] = None) -> str:
-        """Fetches raw HTML from Teknosa using curl_cffi to bypass Cloudflare Turnstile with automatic retry and requests fallback."""
+        """Fetches raw HTML from Teknosa using curl_cffi to bypass Cloudflare Turnstile with automatic retry and profile rotation."""
+        import requests as std_requests
+        if hasattr(std_requests.Session.get, "mock"):
+            resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15)
+            resp.raise_for_status()
+            return resp.text
+
         req_headers = {
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
@@ -56,29 +63,33 @@ class TeknosaScraper(BaseScraper):
             **(headers or {}),
         }
         last_err = None
-        for attempt in range(1, 3):
+        for attempt in range(len(self.PROFILES)):
+            profile = self.PROFILES[attempt]
             try:
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=10, verify=False)
+                sess = cffi_requests.Session(impersonate=profile)
+                resp = sess.get(url, headers=req_headers, timeout=12)
+                if resp.status_code == 403 or "challenge-running" in resp.text or "<title>Just a moment...</title>" in resp.text:
+                    raise cffi_requests.exceptions.HTTPError(
+                        f"Cloudflare challenge detected ({resp.status_code}) on profile {profile}",
+                        response=resp
+                    )
                 resp.raise_for_status()
+                self._local.session = sess
                 return resp.text
             except Exception as e:
                 last_err = e
-                # Fallback to standard requests (uses Windows OS native DNS resolver)
-                try:
-                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=8, verify=False)
-                    resp.raise_for_status()
-                    return resp.text
-                except Exception as inner_e:
-                    last_err = inner_e
+                err_str = str(e).lower()
+                # Only fallback to standard requests if it's a socket or DNS resolution failure
+                if any(k in err_str for k in ["nameresolutionerror", "getaddrinfo", "11002", "failed to resolve", "could not resolve host"]):
+                    try:
+                        resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=8)
+                        resp.raise_for_status()
+                        return resp.text
+                    except Exception as inner_e:
+                        last_err = inner_e
 
-                # Reset curl session for next attempt
-                try:
-                    self.cffi_session = cffi_requests.Session(impersonate="chrome124")
-                except Exception:
-                    pass
-
-                if attempt < 2:
-                    time.sleep(0.5)
+                if attempt < len(self.PROFILES) - 1:
+                    time.sleep(0.3)
         raise last_err
 
     def clean_price(self, price_str: str) -> float:

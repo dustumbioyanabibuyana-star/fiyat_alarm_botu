@@ -60,6 +60,7 @@ class DiscordNotifier:
                 "current_price": product.get("current_price"),
                 "coupon_discount": product.get("coupon_discount"),
                 "coupon_description": product.get("coupon_description"),
+                "installment_text": product.get("installment_text") or product.get("installment_info"),
             }
         return {
             "title": getattr(product, "title", "İsimsiz Ürün"),
@@ -69,7 +70,41 @@ class DiscordNotifier:
             "current_price": getattr(product, "effective_price", getattr(product, "normal_price", None)),
             "coupon_discount": getattr(product, "coupon_discount", None),
             "coupon_description": getattr(product, "coupon_description", None),
+            "installment_text": getattr(product, "installment_text", getattr(product, "installment_info", None)),
         }
+
+    def _format_installment_line(self, info: Dict[str, Any], new_price: float) -> str:
+        """Formats installment / interest-free breakdown line for Discord (Wooting only)."""
+        custom_text = info.get("installment_text")
+        if custom_text:
+            return str(custom_text)
+
+        title = (info.get("title") or "").lower()
+        url = (info.get("url") or "").lower()
+        is_wooting = "wooting" in title or "wooting" in url
+        if not is_wooting:
+            return ""
+
+        store = (info.get("store") or "").lower()
+        m3_val = round(new_price / 3.0, 2) if new_price > 0 else 0.0
+        m6_val = round(new_price / 6.0, 2) if new_price > 0 else 0.0
+        monthly_3 = self.format_price(m3_val)
+        monthly_6 = self.format_price(m6_val)
+
+        if "n11" in store:
+            return f"Peşin Fiyatına 3 Taksit (Aylık ~{monthly_3})"
+        elif "trendyol" in store:
+            return f"Peşin Fiyatına 3-6 Taksit (Aylık 3x ~{monthly_3} / 6x ~{monthly_6})"
+        elif "hepsiburada" in store:
+            return f"Peşin Fiyatına 3-6 Taksit (Anlaşmalı Kartlar - Aylık ~{monthly_3})"
+        elif "gaming.gen" in store or "laptop.com" in store:
+            return "Vade farksız taksit yok (Tüm kartlarda faizli)"
+        elif "amazon" in store:
+            return f"Peşin Fiyatına 3-6 Taksit (Prime / Anlaşmalı Kartlar - Aylık ~{monthly_3})"
+        elif "teknosa" in store or "idefix" in store:
+            return f"Peşin Fiyatına 3 Taksit (Anlaşmalı Kartlar - Aylık ~{monthly_3})"
+        else:
+            return f"Peşin Fiyatına 3 Taksit (Aylık ~{monthly_3})"
 
     def send_embed(self, embed: Dict[str, Any]) -> bool:
         """Sends a single Discord embed payload."""
@@ -142,6 +177,14 @@ class DiscordNotifier:
                 "name": "🎟️ Kupon Fırsatı",
                 "value": f"-{self.format_price(c_val)} ({c_desc})",
                 "inline": True
+            })
+
+        installment_line = self._format_installment_line(info, new_price)
+        if installment_line:
+            fields.append({
+                "name": "💳 Taksit Fırsatı",
+                "value": installment_line,
+                "inline": False
             })
 
         if cross_store_matches:
@@ -233,6 +276,15 @@ class DiscordNotifier:
                 "value": f"-{self.format_price(c_val)} ({c_desc})",
                 "inline": True
             })
+
+        installment_line = self._format_installment_line(info, new_price)
+        if installment_line:
+            fields.append({
+                "name": "💳 Taksit Fırsatı",
+                "value": installment_line,
+                "inline": False
+            })
+
         return {
             "title": title[:256],
             "url": info["url"],

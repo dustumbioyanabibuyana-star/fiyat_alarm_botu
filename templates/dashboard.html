@@ -135,6 +135,131 @@
             }
         }
 
+        function renderStoreHealth(data) {
+            if (!data || !data.summary || !data.stores) return;
+            const badge = document.getElementById('shSummaryBadge');
+            if (badge) {
+                badge.innerText = `${data.summary.healthy_stores}/${data.summary.total_monitored_stores} Aktif`;
+                if (data.summary.open_stores > 0) {
+                    badge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/30';
+                } else {
+                    badge.className = 'text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25';
+                }
+            }
+            const elHttp = document.getElementById('shTotalHttpReqs');
+            if (elHttp) elHttp.innerText = `HTTP: ${data.summary.total_http_requests}`;
+            const elSkip = document.getElementById('shTotalSkippedReqs');
+            if (elSkip) elSkip.innerText = `Atlanan: ${data.summary.total_skipped_requests}`;
+
+            const grid = document.getElementById('storeHealthGrid');
+            if (!grid) return;
+
+            let html = '';
+            for (const s of data.stores) {
+                let badgeClass = 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
+                let dotClass = 'bg-emerald-400';
+                let badgeText = 'CLOSED';
+                let cardBorder = 'border-slate-800/70 hover:border-slate-700';
+
+                if (s.circuit_state === 'OPEN') {
+                    badgeClass = 'bg-rose-500/15 text-rose-400 border-rose-500/30';
+                    dotClass = 'bg-rose-400 animate-ping';
+                    badgeText = `OPEN (${s.cooldown_remaining_sec}s)`;
+                    cardBorder = 'border-rose-500/40 bg-rose-950/10';
+                } else if (s.circuit_state === 'HALF_OPEN') {
+                    badgeClass = 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+                    dotClass = 'bg-amber-400 animate-pulse';
+                    badgeText = 'HALF_OPEN (Probe)';
+                    cardBorder = 'border-amber-500/40 bg-amber-950/10';
+                }
+
+                let rateColor = 'text-emerald-400';
+                let barColor = 'bg-emerald-500';
+                let rateText = `%${s.success_rate_pct}`;
+                if (s.total_requests === 0) {
+                    rateColor = 'text-slate-500';
+                    barColor = 'bg-slate-700';
+                    rateText = '—';
+                } else if (s.success_rate_pct < 80) {
+                    rateColor = 'text-rose-400';
+                    barColor = 'bg-rose-500';
+                } else if (s.success_rate_pct < 95) {
+                    rateColor = 'text-amber-400';
+                    barColor = 'bg-amber-500';
+                }
+
+                let latText = s.latency_sample_count === 0 ? '—' : `${Math.round(s.p50_latency_ms)} / ${Math.round(s.p95_latency_ms)}ms`;
+                let reasonHtml = '';
+                if (s.circuit_open_reason) {
+                    reasonHtml = `<div class="mt-2 text-[10px] text-rose-300/90 bg-rose-500/10 border border-rose-500/20 px-2 py-1 rounded truncate" title="${s.circuit_open_reason}">${s.circuit_open_reason}</div>`;
+                } else if (s.parser_error_count > 0) {
+                    reasonHtml = `<div class="mt-2 text-[10px] text-slate-400 bg-slate-900/60 border border-slate-800/50 px-2 py-0.5 rounded truncate">Parser Hatası: ${s.parser_error_count}</div>`;
+                }
+
+                let schedBadge = '';
+                if (s.adaptive_scheduler) {
+                    const sm = s.adaptive_scheduler.schedule_mode || 'NORMAL';
+                    const si = s.adaptive_scheduler.current_interval_sec || 180;
+                    let sColor = 'bg-blue-500/15 text-blue-400 border-blue-500/30';
+                    if (sm === 'FAST') sColor = 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30';
+                    else if (sm === 'CONSERVATIVE') sColor = 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+                    else if (sm === 'DEGRADED') sColor = 'bg-purple-500/15 text-purple-400 border-purple-500/30';
+                    schedBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold font-mono ${sColor}">Ritim: ${sm} (${si}s)</span>`;
+                }
+
+                html += `
+                    <div id="sh-card-${s.domain.replace(/\./g, '-')}" class="relative overflow-hidden rounded-xl bg-slate-950/60 border ${cardBorder} p-3.5 flex flex-col justify-between transition-all duration-200">
+                        <div>
+                            <div class="flex items-center justify-between gap-2 mb-1">
+                                <span class="font-bold text-sm text-white truncate">${s.store_name || s.domain}</span>
+                                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClass} shrink-0">
+                                    <span class="w-1.5 h-1.5 rounded-full ${dotClass}"></span>
+                                    <span>${badgeText}</span>
+                                </span>
+                            </div>
+                            <div class="flex items-center gap-2 mb-2">
+                                ${schedBadge}
+                            </div>
+                            <div class="flex items-center justify-between text-xs mb-1.5">
+                                <span class="text-slate-400">HTTP Başarı:</span>
+                                <span class="font-mono font-bold ${rateColor}">${rateText}</span>
+                            </div>
+                            <div class="w-full bg-slate-800 rounded-full h-1.5 mb-2.5 overflow-hidden">
+                                <div class="h-1.5 rounded-full ${barColor}" style="width: ${s.total_requests > 0 ? s.success_rate_pct : 0}%"></div>
+                            </div>
+                            <div class="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300 font-mono mb-2">
+                                <div class="bg-slate-900/80 px-2 py-1 rounded border border-slate-800/60">
+                                    <span class="text-slate-500">HTTP:</span> ${s.successful_requests}/${s.total_requests}
+                                </div>
+                                <div class="bg-slate-900/80 px-2 py-1 rounded border border-slate-800/60 ${s.skipped_requests_open > 0 ? 'text-amber-300' : ''}">
+                                    <span class="text-slate-500">Atlanan:</span> ${s.skipped_requests_open}
+                                </div>
+                            </div>
+                            <div class="text-[11px] text-slate-400 font-mono flex items-center justify-between border-t border-slate-800/60 pt-1.5">
+                                <span>Gecikme (P50/P95):</span>
+                                <span class="text-slate-200">${latText}</span>
+                            </div>
+                        </div>
+                        ${reasonHtml}
+                    </div>
+                `;
+            }
+            grid.innerHTML = html;
+        }
+
+        async function updateStoreHealth() {
+            try {
+                const res = await fetch('/api/store-health');
+                if (!res.ok) return;
+                const data = await res.json();
+                renderStoreHealth(data);
+            } catch (e) {
+                console.debug("Store health poll error:", e);
+            }
+        }
+
+        setInterval(updateStoreHealth, 5000);
+
         setInterval(async () => {
             try {
                 const res = await fetch('/api/gaming-mode');
@@ -603,6 +728,109 @@
                     </div>
                 </div>
                 <p class="text-2xl md:text-3xl font-extrabold text-violet-400 mt-2 font-mono tabular-nums tracking-tight">~70s</p>
+            </div>
+        </div>
+
+        <!-- Store Health & Circuit Breaker Section -->
+        <div class="bg-slate-900/70 border border-slate-800/80 backdrop-blur-md rounded-2xl p-4 md:p-5 space-y-4 shadow-xl shadow-black/20">
+            <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-3.5">
+                <div class="flex items-center gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
+                        <svg class="w-5 h-5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                            <path d="M22 12h-4l-3 9L9 3l-3 9H2"></path>
+                        </svg>
+                    </div>
+                    <div>
+                        <h2 class="text-base md:text-lg font-bold text-white flex items-center gap-2">
+                            <span>Magaza Saglik & Devre Kesici Kalkani</span>
+                            <span id="shSummaryBadge" class="text-[11px] font-semibold px-2 py-0.5 rounded-full {% if store_health and store_health.summary.open_stores > 0 %}bg-rose-500/10 text-rose-400 border border-rose-500/30{% else %}bg-emerald-500/10 text-emerald-400 border border-emerald-500/25{% endif %}">
+                                {{ store_health.summary.healthy_stores if store_health else 0 }}/{{ store_health.summary.total_monitored_stores if store_health else 0 }} Aktif
+                            </span>
+                        </h2>
+                        <p class="text-xs text-slate-400 mt-0.5">Gercek zamanli HTTP yanitlari, bot koruma/challenge tespiti ve gecikme telemetrisi</p>
+                    </div>
+                </div>
+
+                <div class="flex items-center gap-2 text-xs font-medium text-slate-400">
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/60 flex items-center gap-1.5">
+                        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                        <span id="shTotalHttpReqs">HTTP: {{ store_health.summary.total_http_requests if store_health else 0 }}</span>
+                    </span>
+                    <span class="px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/60 flex items-center gap-1.5">
+                        <span class="w-2 h-2 rounded-full bg-amber-400"></span>
+                        <span id="shTotalSkippedReqs">Atlanan: {{ store_health.summary.total_skipped_requests if store_health else 0 }}</span>
+                    </span>
+                </div>
+            </div>
+
+            <!-- Store Cards Grid -->
+            <div id="storeHealthGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                {% if store_health and store_health.stores %}
+                    {% for s in store_health.stores %}
+                    <div id="sh-card-{{ s.domain|replace('.', '-') }}" class="relative overflow-hidden rounded-xl bg-slate-950/60 border {% if s.circuit_state == 'OPEN' %}border-rose-500/40 bg-rose-950/10{% elif s.circuit_state == 'HALF_OPEN' %}border-amber-500/40 bg-amber-950/10{% else %}border-slate-800/70 hover:border-slate-700{% endif %} p-3.5 flex flex-col justify-between transition-all duration-200">
+                        <div>
+                            <div class="flex items-center justify-between gap-2 mb-2">
+                                <span class="font-bold text-sm text-white truncate">{{ s.store_name }}</span>
+                                {% if s.circuit_state == 'OPEN' %}
+                                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30 shrink-0">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-rose-400 animate-ping"></span>
+                                    <span>OPEN ({{ s.cooldown_remaining_sec }}s)</span>
+                                </span>
+                                {% elif s.circuit_state == 'HALF_OPEN' %}
+                                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
+                                    <span>HALF_OPEN (Probe)</span>
+                                </span>
+                                {% else %}
+                                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                                    <span>CLOSED</span>
+                                </span>
+                                {% endif %}
+                            </div>
+
+                            <div class="flex items-center justify-between text-xs mb-1.5">
+                                <span class="text-slate-400">HTTP Basari:</span>
+                                <span class="font-mono font-bold {% if s.total_requests == 0 %}text-slate-500{% elif s.success_rate_pct >= 95 %}text-emerald-400{% elif s.success_rate_pct >= 80 %}text-amber-400{% else %}text-rose-400{% endif %}">
+                                    {% if s.total_requests == 0 %}-{% else %}%{{ s.success_rate_pct }}{% endif %}
+                                </span>
+                            </div>
+
+                            <div class="w-full bg-slate-800 rounded-full h-1.5 mb-2.5 overflow-hidden">
+                                <div class="h-1.5 rounded-full {% if s.total_requests == 0 %}bg-slate-700{% elif s.success_rate_pct >= 95 %}bg-emerald-500{% elif s.success_rate_pct >= 80 %}bg-amber-500{% else %}bg-rose-500{% endif %}" style="width: {{ s.success_rate_pct if s.total_requests > 0 else 0 }}%"></div>
+                            </div>
+
+                            <div class="grid grid-cols-2 gap-1.5 text-[11px] text-slate-300 font-mono mb-2">
+                                <div class="bg-slate-900/80 px-2 py-1 rounded border border-slate-800/60">
+                                    <span class="text-slate-500">HTTP:</span> {{ s.successful_requests }}/{{ s.total_requests }}
+                                </div>
+                                <div class="bg-slate-900/80 px-2 py-1 rounded border border-slate-800/60 {% if s.skipped_requests_open > 0 %}text-amber-300{% endif %}">
+                                    <span class="text-slate-500">Atlanan:</span> {{ s.skipped_requests_open }}
+                                </div>
+                            </div>
+
+                            <div class="text-[11px] text-slate-400 font-mono flex items-center justify-between border-t border-slate-800/60 pt-1.5">
+                                <span>Gecikme (P50/P95):</span>
+                                <span class="text-slate-200">{% if s.latency_sample_count == 0 %}-{% else %}{{ s.p50_latency_ms|int }} / {{ s.p95_latency_ms|int }}ms{% endif %}</span>
+                            </div>
+                        </div>
+
+                        {% if s.circuit_open_reason %}
+                        <div class="mt-2 text-[10px] text-rose-300/90 bg-rose-500/10 border border-rose-500/20 px-2 py-1 rounded truncate" title="{{ s.circuit_open_reason }}">
+                            {{ s.circuit_open_reason }}
+                        </div>
+                        {% elif s.parser_error_count > 0 %}
+                        <div class="mt-2 text-[10px] text-slate-400 bg-slate-900/60 border border-slate-800/50 px-2 py-0.5 rounded truncate">
+                            Parser Hatasi: {{ s.parser_error_count }}
+                        </div>
+                        {% endif %}
+                    </div>
+                    {% endfor %}
+                {% else %}
+                    <div class="col-span-full py-6 text-center text-xs text-slate-500">
+                        Henuz magaza tarama metrigi olusmadi. Tarama dongusu basladiginda canli veriler belirecektir.
+                    </div>
+                {% endif %}
             </div>
         </div>
 

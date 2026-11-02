@@ -1,3 +1,7 @@
+import time
+import json
+import logging
+logger = logging.getLogger(__name__)
 """
 Database module for Fiyat Alarm Botu (SQLite Persistence & Price History).
 Handles storage of products, price history, lowest price tracking, and price drop detection.
@@ -8,6 +12,29 @@ import re
 import sqlite3
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple, Any, Union
+
+
+def _parse_hardware_spec(raw: Any) -> Union[Dict[str, Any], str]:
+    """
+    Parses hardware_spec from database.
+    Returns dict if valid JSON object, raw string if not JSON, or {} if empty/None.
+    """
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        trimmed = raw.strip()
+        if not trimmed:
+            return {}
+        try:
+            val = json.loads(trimmed)
+            if isinstance(val, dict):
+                return val
+            return trimmed
+        except (json.JSONDecodeError, TypeError):
+            return trimmed
+    return str(raw)
 
 
 def extract_model_token(title: str) -> Optional[str]:
@@ -111,7 +138,8 @@ class Database:
                     is_muted INTEGER NOT NULL DEFAULT 0,
                     seller TEXT DEFAULT '',
                     coupon_discount REAL DEFAULT 0.0,
-                    coupon_description TEXT DEFAULT ''
+                    coupon_description TEXT DEFAULT '',
+                    hardware_spec TEXT DEFAULT ''
                 );
             """)
 
@@ -151,10 +179,32 @@ class Database:
                 cursor.execute("ALTER TABLE products ADD COLUMN last_alerted_price REAL DEFAULT NULL;")
             if "last_alerted_at" not in cols:
                 cursor.execute("ALTER TABLE products ADD COLUMN last_alerted_at TIMESTAMP DEFAULT NULL;")
+            if "hardware_spec" not in cols:
+                cursor.execute("ALTER TABLE products ADD COLUMN hardware_spec TEXT DEFAULT '';")
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS store_cooldowns (
+                    domain TEXT PRIMARY KEY,
+                    cooldown_until_ts REAL NOT NULL,
+                    reason TEXT DEFAULT '',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_store_cooldowns_ts ON store_cooldowns(cooldown_until_ts);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_url ON products(url);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_history_product_id ON price_history(product_id);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_custom_targets_url ON custom_targets(url);")
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS alerted_targets (
+                    url TEXT NOT NULL,
+                    keyword TEXT NOT NULL,
+                    price REAL NOT NULL,
+                    alerted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (url, keyword)
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerted_targets_lookup ON alerted_targets(url, keyword);")
             conn.commit()
 
     def record_history(
@@ -194,7 +244,11 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM products WHERE url = ?", (url,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            res = dict(row)
+            res["hardware_spec"] = _parse_hardware_spec(res.get("hardware_spec"))
+            return res
 
     def update_last_checked(self, url: str) -> None:
         """Updates last_checked_at timestamp for a product without modifying price or history."""
@@ -273,6 +327,7 @@ class Database:
         seller: Optional[str] = None,
         coupon_discount: Optional[float] = None,
         coupon_description: Optional[str] = None,
+        hardware_spec: Optional[Union[Dict[str, Any], str]] = None,
     ) -> Tuple[Dict[str, Any], bool, bool]:
         """
         Inserts or updates product data.
@@ -291,6 +346,14 @@ class Database:
         now_str = datetime.now().isoformat()
         stock_int = 1 if is_in_stock else 0
 
+        if hardware_spec is not None:
+            if isinstance(hardware_spec, dict):
+                serialized_spec = json.dumps(hardware_spec, ensure_ascii=False)
+            else:
+                serialized_spec = str(hardware_spec)
+        else:
+            serialized_spec = None
+
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM products WHERE url = ?", (url,))
@@ -302,19 +365,20 @@ class Database:
                 has_valid_price = bool(effective_price is not None and effective_price > 0)
                 lowest_price = effective_price if has_valid_price else 0.0
                 current_price = effective_price if has_valid_price else 0.0
+                spec_to_store = serialized_spec if serialized_spec is not None else ""
 
                 cursor.execute("""
                     INSERT INTO products (
                         url, store, seller, title, category,
                         current_price, normal_price, campaign_price, campaign_name,
                         lowest_price, is_in_stock, first_seen_at, last_checked_at,
-                        coupon_discount, coupon_description
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        coupon_discount, coupon_description, hardware_spec
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     url, store, seller or "", title, category,
                     current_price, normal_price, campaign_price, campaign_name,
                     lowest_price, stock_int, now_str, now_str,
-                    c_disc_val, coupon_description or ""
+                    c_disc_val, coupon_description or "", spec_to_store
                 ))
                 product_id = cursor.lastrowid
 
@@ -331,6 +395,8 @@ class Database:
                 old_lowest_price = existing["lowest_price"]
                 old_stock = existing["is_in_stock"]
                 product_id = existing["id"]
+                old_spec_raw = existing["hardware_spec"] if "hardware_spec" in existing.keys() and existing["hardware_spec"] is not None else ""
+                spec_to_store = serialized_spec if serialized_spec is not None else old_spec_raw
 
                 has_valid_price = bool(effective_price is not None and effective_price > 0)
 
@@ -344,6 +410,7 @@ class Database:
                     and existing["campaign_name"] == campaign_name
                     and (seller is None or existing["seller"] == seller)
                     and (existing["coupon_discount"] or 0.0) == c_disc_val
+                    and (hardware_spec is None or old_spec_raw == serialized_spec)
                 )
                 if is_unchanged:
                     cursor.execute(
@@ -353,6 +420,7 @@ class Database:
                     conn.commit()
                     updated_row = dict(existing)
                     updated_row["last_checked_at"] = now_str
+                    updated_row["hardware_spec"] = _parse_hardware_spec(updated_row.get("hardware_spec"))
                     return (updated_row, False, False)
 
                 if has_valid_price:
@@ -392,7 +460,8 @@ class Database:
                         last_checked_at = ?,
                         seller = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE seller END,
                         coupon_discount = ?,
-                        coupon_description = ?
+                        coupon_description = ?,
+                        hardware_spec = ?
                     WHERE id = ?
                 """, (
                     title, store, prod_category,
@@ -400,6 +469,7 @@ class Database:
                     new_lowest_price, stock_int, now_str,
                     seller, seller, seller,
                     c_disc_val, coupon_description or "",
+                    spec_to_store,
                     product_id
                 ))
 
@@ -437,14 +507,75 @@ class Database:
                     updated_row["seller"] = seller
                 updated_row["coupon_discount"] = c_disc_val
                 updated_row["coupon_description"] = coupon_description or ""
+                updated_row["hardware_spec"] = _parse_hardware_spec(spec_to_store)
                 updated_row["last_alerted_price"] = existing["last_alerted_price"] if "last_alerted_price" in existing.keys() else None
                 updated_row["last_alerted_at"] = existing["last_alerted_at"] if "last_alerted_at" in existing.keys() else None
             else:
                 cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
                 row = cursor.fetchone()
                 updated_row = dict(row) if row else {}
+                if "hardware_spec" in updated_row:
+                    updated_row["hardware_spec"] = _parse_hardware_spec(updated_row["hardware_spec"])
 
         return (updated_row, is_new_product, is_price_drop)
+
+    def update_hardware_spec(
+        self,
+        url: str,
+        spec: Union[Dict[str, Any], str],
+        reset_lowest: bool = False,
+        new_price: Optional[float] = None
+    ) -> bool:
+        """
+        Updates hardware_spec for the product with given URL.
+        If reset_lowest is True and new_price is provided:
+            - Sets lowest_price = new_price, current_price = new_price.
+            - Inserts record into price_history with price = new_price, campaign_name = 'DONANIM_GUNCELLEMESI'.
+        Returns True on success, False if product not found.
+        """
+        if isinstance(spec, dict):
+            spec_str = json.dumps(spec, ensure_ascii=False)
+        elif spec is None:
+            spec_str = ""
+        else:
+            spec_str = str(spec)
+
+        now_str = datetime.now().isoformat()
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id, current_price, lowest_price FROM products WHERE url = ?", (url,))
+            row = cursor.fetchone()
+            if not row:
+                return False
+
+            product_id = row["id"]
+
+            if reset_lowest and new_price is not None:
+                new_price_float = float(new_price)
+                cursor.execute("""
+                    UPDATE products
+                    SET hardware_spec = ?,
+                        current_price = ?,
+                        lowest_price = ?,
+                        last_checked_at = ?
+                    WHERE id = ?
+                """, (spec_str, new_price_float, new_price_float, now_str, product_id))
+
+                cursor.execute("""
+                    INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
+                    VALUES (?, ?, ?, ?)
+                """, (product_id, new_price_float, "DONANIM_GUNCELLEMESI", now_str))
+            else:
+                cursor.execute("""
+                    UPDATE products
+                    SET hardware_spec = ?,
+                        last_checked_at = ?
+                    WHERE id = ?
+                """, (spec_str, now_str, product_id))
+
+            conn.commit()
+            return True
 
     def find_peer_benchmark(
         self,
@@ -571,7 +702,11 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
             row = cursor.fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            res = dict(row)
+            res["hardware_spec"] = _parse_hardware_spec(res.get("hardware_spec"))
+            return res
 
     def mute_product(self, product_id: int) -> None:
         """Mutes a product so it stops sending price drop notifications."""
@@ -703,3 +838,82 @@ class Database:
         except Exception:
             pass
 
+    def save_store_cooldown(self, domain: str, cooldown_until_ts: float, reason: str = "") -> None:
+        """Persists or updates active domain cooldown in SQLite for crash/restart recovery."""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    INSERT INTO store_cooldowns (domain, cooldown_until_ts, reason, created_at)
+                    VALUES (?, ?, ?, datetime('now'))
+                    ON CONFLICT(domain) DO UPDATE SET
+                        cooldown_until_ts = excluded.cooldown_until_ts,
+                        reason = excluded.reason,
+                        created_at = excluded.created_at;
+                """, (domain, float(cooldown_until_ts), str(reason)[:200]))
+                conn.commit()
+        except Exception as e:
+            logger.debug(f"[Database] Cooldown kaydedilemedi ({domain}): {e}")
+
+    def get_active_store_cooldowns(self, now_ts: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
+        """
+        Retrieves all non-expired store cooldown records.
+        Automatically cleans up expired records from the table.
+        """
+        active: Dict[str, Dict[str, Any]] = {}
+        now = float(now_ts if now_ts is not None else time.time())
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM store_cooldowns WHERE cooldown_until_ts <= ?", (now,))
+                conn.commit()
+
+                cursor.execute("SELECT domain, cooldown_until_ts, reason, created_at FROM store_cooldowns WHERE cooldown_until_ts > ?", (now,))
+                for row in cursor.fetchall():
+                    active[row["domain"]] = {
+                        "domain": row["domain"],
+                        "cooldown_until_ts": float(row["cooldown_until_ts"]),
+                        "reason": row["reason"],
+                        "created_at": row["created_at"],
+                    }
+        except Exception as e:
+            logger.debug(f"[Database] Aktif cooldown kayıtları okunamadı: {e}")
+        return active
+
+    def clear_store_cooldown(self, domain: str) -> None:
+        """Removes a domain cooldown entry from database when domain recovers to CLOSED."""
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM store_cooldowns WHERE domain = ?", (domain,))
+                conn.commit()
+        except Exception as e:
+            logger.debug(f"[Database] Cooldown silinemedi ({domain}): {e}")
+
+
+
+    def record_alerted_target(self, url: str, keyword: str, price: float) -> None:
+        """Records an alerted target rule (url, keyword) to persist across bot restarts."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT OR REPLACE INTO alerted_targets (url, keyword, price, alerted_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            """, (url, keyword.strip().lower(), price))
+            conn.commit()
+
+    def get_alerted_targets(self) -> set:
+        """Returns set of (url, keyword) tuples that have already received target hit alerts."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT url, keyword FROM alerted_targets")
+            return {(row["url"], row["keyword"]) for row in cursor.fetchall()}
+
+
+    def get_product_count(self) -> int:
+        """Returns the total number of products in the database using fast SQL COUNT(*)."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM products;")
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0

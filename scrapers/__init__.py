@@ -1,4 +1,4 @@
-from .base import BaseScraper, ParsedProduct
+from .base import BaseScraper, ParsedProduct, is_accessory_for_category, is_valid_category_product, is_pure_cpu
 from .vatan import VatanScraper
 from .teknosa import TeknosaScraper
 from .mediamarkt import MediaMarktScraper

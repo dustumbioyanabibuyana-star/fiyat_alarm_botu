@@ -16,6 +16,11 @@ except (ImportError, ValueError):
         from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer
 
 
+class AmazonBotProtectionError(ConnectionError):
+    """Raised when Amazon serves 503 or a validateCaptcha bot challenge."""
+    status_code = 503
+
+
 class AmazonScraper(BaseScraper):
     """
     High-resilience scraper for Amazon Turkey (amazon.com.tr).
@@ -124,24 +129,34 @@ class AmazonScraper(BaseScraper):
             resp.raise_for_status()
             return resp.text
 
+        # Human jitter pacing to prevent burst rate limit
+        last_req = getattr(self._local, "last_request_time", 0.0)
+        elapsed = time.time() - last_req
+        if elapsed < 1.0:
+            time.sleep(1.0 - elapsed)
+        self._local.last_request_time = time.time()
+
         last_err = None
-        max_attempts = 3
+        max_attempts = 2
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers, url=url)
                 resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
-                
+
                 # Check for Amazon anti-bot response
                 if resp.status_code == 503 or "validateCaptcha" in resp.text:
+                    try:
+                        self.cffi_session.cookies.clear()
+                    except Exception:
+                        pass
                     self._rotate_profile()
-                    if attempt < max_attempts - 1:
-                        time.sleep(1.2 * (attempt + 1))
-                        continue
-                    raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {url}")
+                    raise AmazonBotProtectionError(f"Amazon geçici bot koruması / CAPTCHA devrede (503): {url}")
 
                 resp.raise_for_status()
                 # Preserve session for cookie & connection reuse!
                 return resp.text
+            except AmazonBotProtectionError:
+                raise
             except ConnectionError:
                 raise
             except Exception as e:
@@ -158,20 +173,23 @@ class AmazonScraper(BaseScraper):
             return await asyncio.to_thread(self.fetch_html, url, headers=headers)
 
         last_err = None
-        max_attempts = 3
+        max_attempts = 2
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers, url=url)
                 resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
 
                 if resp.status_code == 503 or "validateCaptcha" in resp.text:
-                    if attempt < max_attempts - 1:
-                        await asyncio.sleep(1.0)
-                        continue
-                    raise ConnectionError(f"Amazon geçici bot koruması / CAPTCHA devrede: {url}")
+                    try:
+                        session.cookies.clear()
+                    except Exception:
+                        pass
+                    raise AmazonBotProtectionError(f"Amazon geçici bot koruması / CAPTCHA devrede (503): {url}")
 
                 resp.raise_for_status()
                 return resp.text
+            except AmazonBotProtectionError:
+                raise
             except ConnectionError:
                 raise
             except Exception as e:

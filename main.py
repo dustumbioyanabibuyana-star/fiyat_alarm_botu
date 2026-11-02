@@ -1,3 +1,4 @@
+import collections
 """
 Main Engine and Scheduler for Fiyat Alarm Botu.
 Coordinates scraping cycles, baseline seeding, price drop detection,
@@ -6,8 +7,11 @@ restock alerts, Telegram notifications, and continuous polling loops.
 
 import argparse
 import asyncio
+from contextlib import contextmanager
 from datetime import datetime
+import threading
 import logging
+import json
 import os
 from pathlib import Path
 import random
@@ -35,7 +39,8 @@ if __package__:
     from .notifier import TelegramNotifier
     from .telegram_bot import TelegramBotService
     from .discord_notifier import DiscordNotifier
-    from .scrapers.base import ParsedProduct, is_accessory_for_category, is_pure_cpu
+    from .hardware_parser import extract_hardware_spec, detect_hardware_drift
+    from .scrapers.base import ParsedProduct, is_accessory_for_category, is_valid_category_product, is_pure_cpu, DomainCircuitBreaker, ProductDetailCache, ProductCacheEntry, ConcurrencyTracker, UnifiedConcurrencyLimiter, ConcurrencyPermit
     from .scrapers.vatan import VatanScraper
     from .scrapers.teknosa import TeknosaScraper
     from .scrapers.mediamarkt import MediaMarktScraper
@@ -54,7 +59,8 @@ else:
     from notifier import TelegramNotifier
     from telegram_bot import TelegramBotService
     from discord_notifier import DiscordNotifier
-    from scrapers.base import ParsedProduct, is_accessory_for_category, is_pure_cpu
+    from hardware_parser import extract_hardware_spec, detect_hardware_drift
+    from scrapers.base import ParsedProduct, is_accessory_for_category, is_valid_category_product, is_pure_cpu, DomainCircuitBreaker, ProductDetailCache, ProductCacheEntry, ConcurrencyTracker, UnifiedConcurrencyLimiter, ConcurrencyPermit
     from scrapers.vatan import VatanScraper
     from scrapers.teknosa import TeknosaScraper
     from scrapers.mediamarkt import MediaMarktScraper
@@ -387,16 +393,51 @@ class PriceTrackerEngine:
         scraper: Optional[Any] = None,
         notifier: Optional[TelegramNotifier] = None,
         ui: Optional[ConsoleDashboard] = None,
+        dashboard_enabled: Optional[bool] = None,
     ) -> None:
         self.config_path = _resolve_file_path(config_path, "config.yaml")
         self._load_config(self.config_path)
+        if dashboard_enabled is not None:
+            self.dashboard_enabled = dashboard_enabled
+        elif "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+            self.dashboard_enabled = False
         self.ui = ui if ui is not None else ConsoleDashboard()
         self.last_cycle_duration: float = 0.0
         self.current_cycle: int = 0
         self.gaming_mode_until: float = 0.0
-        self.global_concurrency_limit: int = 10
+        self.global_concurrency_limit: int = 50
+        self.concurrency_tracker = ConcurrencyTracker()
+        self._global_limiter = UnifiedConcurrencyLimiter("global", capacity=self.global_concurrency_limit)
+        self._domain_limiters: Dict[str, UnifiedConcurrencyLimiter] = {}
+        self._domain_semaphores_loop = None
+        self._in_flight_urls = set()
+        self._in_flight_lock = threading.Lock()
+        self._vip_lock = threading.Lock()
+        self._vip_fastlane_task: Optional[asyncio.Task] = None
+        self._vip_metrics: Dict[str, Any] = {
+            "is_running": False,
+            "target_interval_sec": 20.0,
+            "last_interval_sec": 0.0,
+            "last_cycle_start_at": None,
+            "last_cycle_end_at": None,
+            "last_duration_sec": 0.0,
+            "last_success_at": None,
+            "total_cycles": 0,
+            "scanned_products": 0,
+            "successful_checks": 0,
+            "failed_checks": 0,
+            "circuit_breaker_skipped": 0,
+            "url_lock_skipped": 0,
+            "last_drops_found": 0,
+        }
         from concurrent.futures import ThreadPoolExecutor
         self.executor = ThreadPoolExecutor(max_workers=128, thread_name_prefix="ScraperWorker")
+
+        # Circuit Breaker initialization
+        self.circuit_breaker = DomainCircuitBreaker()
+        self.detail_cache = ProductDetailCache(default_ttl_seconds=90.0, max_size=5000)
+        from scrapers.base import AdaptiveScanScheduler
+        self.adaptive_scheduler = AdaptiveScanScheduler(base_interval=self.interval_seconds)
 
         # Database initialization
         if db is not None:
@@ -406,6 +447,21 @@ class PriceTrackerEngine:
             final_db_path = _resolve_file_path(db_path, "price_tracker.db")
             self.db = Database(final_db_path)
             self.db.init_db()
+
+        # Connect Circuit Breaker cooldown persistence to SQLite database & restore active cooldowns
+        if self.db and hasattr(self.db, "save_store_cooldown") and hasattr(self.db, "clear_store_cooldown"):
+            self.circuit_breaker.set_persistence_handlers(
+                on_save=self.db.save_store_cooldown,
+                on_clear=self.db.clear_store_cooldown,
+            )
+            self.restore_active_cooldowns_from_db()
+
+        # Load persistent alerted targets
+        if self.db and hasattr(self.db, "get_alerted_targets"):
+            try:
+                self._alerted_targets = self.db.get_alerted_targets()
+            except Exception as e:
+                logger.debug(f"Hedef bildirim ge?mi?i y?klenirken hata: {e}")
 
         # Scraper initialization
         self.custom_scraper = scraper
@@ -441,6 +497,7 @@ class PriceTrackerEngine:
 
         # Web Dashboard Background Service
         self.dashboard_thread = None
+        self.dashboard_server = None
         if getattr(self, "dashboard_enabled", False):
             try:
                 if __package__:
@@ -485,8 +542,8 @@ class PriceTrackerEngine:
             logger.debug(f"Özel takip hedefleri yüklenirken hata: {e}")
 
         # Determine baseline status: if DB has 0 products, first run is a baseline seeding run
-        existing_products = self.db.get_all_products()
-        self.is_baseline_run = len(existing_products) == 0
+        total_products = self._get_product_count()
+        self.is_baseline_run = total_products == 0
 
         if self.is_baseline_run:
             logger.info(
@@ -495,7 +552,7 @@ class PriceTrackerEngine:
             )
         else:
             logger.info(
-                f"Veritabanında kayıtlı {len(existing_products)} ürün bulundu. Normal izleme modu aktif."
+                f"Veritabanında kayıtlı {total_products} ürün bulundu. Normal izleme modu aktif."
             )
 
         # Initialize file watcher for hot-reloading
@@ -526,6 +583,79 @@ class PriceTrackerEngine:
                         pass
         except Exception as e:
             logger.debug(f"File watcher initialization error: {e}")
+
+    def stop_dashboard(self) -> None:
+        """Gracefully shuts down the background web dashboard server if active."""
+        if hasattr(self, "dashboard_server") and self.dashboard_server:
+            self.dashboard_server.should_exit = True
+        if hasattr(self, "dashboard_thread") and self.dashboard_thread and self.dashboard_thread.is_alive():
+            self.dashboard_thread.join(timeout=1.5)
+
+    def close_limiters(self) -> None:
+        """
+        Gracefully and idempotently shuts down global and domain concurrency limiters.
+        Wakes up waiting sync threads with RuntimeError and cancels pending async waiters.
+        Does not disrupt active permits being released in in-flight tasks.
+        """
+        if not hasattr(self, "_limiter_shutdown_lock"):
+            self._limiter_shutdown_lock = threading.Lock()
+
+        with self._limiter_shutdown_lock:
+            self._limiters_closed = True
+
+            limiters_to_close = set()
+            if hasattr(self, "_global_limiter") and self._global_limiter is not None:
+                limiters_to_close.add(self._global_limiter)
+            if hasattr(self, "_domain_limiters") and isinstance(self._domain_limiters, dict):
+                for lim in list(self._domain_limiters.values()):
+                    if lim is not None and hasattr(lim, "close"):
+                        limiters_to_close.add(lim)
+
+            for lim in limiters_to_close:
+                try:
+                    lim.close()
+                except Exception as e:
+                    logger.debug(f"Error closing limiter [{getattr(lim, 'name', '?')}]: {e}")
+
+    def close(self) -> None:
+        """
+        Gracefully and idempotently shuts down all engine resources,
+        including VIP Fastlane, dashboard, concurrency limiters, and thread pool.
+        """
+        try:
+            self.stop_vip_fastlane()
+        except Exception as e:
+            logger.debug(f"Error stopping VIP Fastlane during engine close: {e}")
+
+        try:
+            self.stop_dashboard()
+        except Exception as e:
+            logger.debug(f"Error stopping dashboard during engine close: {e}")
+
+        try:
+            self.close_limiters()
+        except Exception as e:
+            logger.debug(f"Error closing limiters during engine close: {e}")
+
+        if hasattr(self, "executor") and self.executor:
+            try:
+                self.executor.shutdown(wait=False, cancel_futures=True)
+            except TypeError:
+                self.executor.shutdown(wait=False)
+            except Exception as e:
+                logger.debug(f"Error shutting down executor during engine close: {e}")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        self.close()
 
     def check_for_code_changes(self) -> Optional[str]:
         """
@@ -720,18 +850,18 @@ class PriceTrackerEngine:
         self.categories = config_data.get("categories") or []
         self.products = config_data.get("products") or []
 
-    def is_priority_product(self, title: str, url: str) -> bool:
+    def is_priority_product(self, title: str, url: str, category: str = "") -> bool:
         """
         Determines whether a product is a VIP priority target.
         Matches configured priority keywords (e.g. 7800x3d, 9800x3d)
         or products explicitly configured with priority: true or vip: true.
         """
-        text = f"{title} {url}".lower()
+        text = f"{title} {url} {category}".lower()
         for kw in self.priority_keywords:
             if kw and kw in text:
                 # If keyword is CPU (7800x3d, 9800x3d), enforce pure CPU guard so prebuilts/coolers are excluded
                 if any(c in kw for c in ["7800x3d", "9800x3d"]):
-                    if not is_pure_cpu(title, kw):
+                    if not is_pure_cpu(title, kw, category=category):
                         continue
                 return True
 
@@ -750,6 +880,7 @@ class PriceTrackerEngine:
         url: str,
         old_price: float,
         new_price: float,
+        category: str = "",
     ) -> Tuple[bool, bool]:
         """
         Evaluates whether a detected price drop is qualified for notification.
@@ -770,6 +901,10 @@ class PriceTrackerEngine:
         if old_price <= 0 or new_price <= 0 or new_price >= old_price:
             return (False, False)
 
+        # Defense-in-depth: Never qualify accessories or misclassified junk for discounts
+        if category and (not is_valid_category_product(title, category) or is_accessory_for_category(title, category)):
+            return (False, False)
+
         saving_tl = old_price - new_price
         discount_pct = (saving_tl / old_price * 100.0)
 
@@ -783,19 +918,27 @@ class PriceTrackerEngine:
                         return (True, True)
                     return (False, True)
 
-        is_vip = self.is_priority_product(title, url)
+        is_vip = self.is_priority_product(title, url, category=category)
 
         # 1. VIP Fast-Track
         if is_vip:
-            # Standalone pure CPUs (7800X3D, 9800X3D) or VIP Wooting notify on ANY drop >= 1 TL
-            if (any(c in title.lower() for c in ["7800x3d", "9800x3d"]) and is_pure_cpu(title)) or any(c in title.lower() for c in ["wooting", "tenz"]):
+            is_cpu_target = any(c in title.lower() for c in ["7800x3d", "9800x3d"])
+            if is_cpu_target:
+                if is_pure_cpu(title, category=category):
+                    if saving_tl >= 1.0:
+                        return (True, True)
+                    return (False, True)
+                else:
+                    # Prebuilt PC / accessory containing 7800x3d in title must NOT receive VIP treatment
+                    is_vip = False
+            elif any(c in title.lower() for c in ["wooting", "tenz"]):
                 if saving_tl >= 1.0:
                     return (True, True)
                 return (False, True)
-
-            if saving_tl >= 50.0 and discount_pct >= 0.5:
-                return (True, True)
-            return (False, True)
+            else:
+                if saving_tl >= 50.0 and discount_pct >= 0.5:
+                    return (True, True)
+                return (False, True)
 
         # 2. Glitch / Deep Discount
         if discount_pct >= 25.0 and saving_tl >= 100.0:
@@ -839,6 +982,153 @@ class PriceTrackerEngine:
             return random.randint(low, high)
         return self.interval_seconds
 
+    @contextmanager
+    def url_flight_guard(self, url: str, is_category: bool = False):
+        """
+        Guarantees that a target URL is only fetched by one task at a time.
+        If another task (e.g. main crawler vs VIP fastlane) is actively fetching
+        the exact same URL, the second task is alerted so it can safely skip.
+
+        For category/search URLs, query parameters (e.g. ?filtreler=..., ?page=2, ?k=...)
+        distinguish separate category pages and must be preserved so they are not skipped.
+        For direct product detail pages, query parameters (e.g. tracking/affiliate tokens)
+        can be stripped so different referrals to the exact same product share the guard.
+        """
+        if not url:
+            yield False
+            return
+        url_lower = url.strip().lower()
+        is_cat = is_category or any(k in url_lower for k in [
+            "?filtreler=", "?page=", "?sayfa=", "?k=", "?opf=", "/s?", "-c-",
+            "/category/", "/kategori/", "-fiyatlari", "/oem-paketler", "?p=", "&page=", "&sayfa=",
+            "?wc=", "&wc=", "?pi=", "&pi=", "attr="
+        ])
+        if is_cat:
+            canonical = DomainCircuitBreaker.canonical_domain(url) + "/" + url_lower
+        else:
+            canonical = DomainCircuitBreaker.canonical_domain(url) + "/" + url_lower.split("?")[0].strip()
+
+        acquired = False
+        with self._in_flight_lock:
+            if canonical not in self._in_flight_urls:
+                self._in_flight_urls.add(canonical)
+                acquired = True
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                with self._in_flight_lock:
+                    self._in_flight_urls.discard(canonical)
+
+    def _get_domain_limit(self, d: str) -> int:
+        d_lower = str(d).lower()
+        if "hepsiburada" in d_lower:
+            return 8
+        if "amazon" in d_lower:
+            return 1
+        if "incehesap" in d_lower:
+            return 6
+        if "vatan" in d_lower:
+            return 10
+        if "mediamarkt" in d_lower:
+            return 3
+        if "itopya" in d_lower:
+            return 4
+        if "gaming.gen.tr" in d_lower:
+            return 4
+        if "tebilon" in d_lower:
+            return 4
+        if "sinerji" in d_lower:
+            return 4
+        if "teknosa" in d_lower:
+            return 2
+        return max(4, getattr(self, "max_concurrency_per_domain", 4))
+
+    @property
+    def global_limiter(self) -> UnifiedConcurrencyLimiter:
+        if not hasattr(self, "_global_limiter") or self._global_limiter is None:
+            cap = getattr(self, "global_concurrency_limit", 50)
+            self._global_limiter = UnifiedConcurrencyLimiter("global", capacity=cap)
+            if getattr(self, "_limiters_closed", False):
+                self._global_limiter.close()
+        return self._global_limiter
+
+    @global_limiter.setter
+    def global_limiter(self, val: UnifiedConcurrencyLimiter) -> None:
+        self._global_limiter = val
+
+    @property
+    def _domain_semaphores(self) -> Dict[str, UnifiedConcurrencyLimiter]:
+        if not hasattr(self, "_domain_limiters") or self._domain_limiters is None:
+            self._domain_limiters = {}
+        return self._domain_limiters
+
+    @_domain_semaphores.setter
+    def _domain_semaphores(self, val: Any) -> None:
+        self._domain_limiters = val
+
+    def get_domain_limiter(self, domain: str) -> UnifiedConcurrencyLimiter:
+        """Returns or creates the unified per-domain concurrency limiter enforcing limits across all tasks and threads."""
+        c_dom = DomainCircuitBreaker.canonical_domain(domain)
+        if not hasattr(self, "_domain_limiters") or self._domain_limiters is None:
+            self._domain_limiters = {}
+        if c_dom not in self._domain_limiters:
+            limit = self._get_domain_limit(c_dom)
+            lim = UnifiedConcurrencyLimiter(c_dom, capacity=limit)
+            if getattr(self, "_limiters_closed", False):
+                lim.close()
+            self._domain_limiters[c_dom] = lim
+        return self._domain_limiters[c_dom]
+
+    def get_domain_semaphore(self, domain: str) -> UnifiedConcurrencyLimiter:
+        """Returns or creates the shared per-domain limiter enforcing concurrency limits across all tasks."""
+        return self.get_domain_limiter(domain)
+
+    def get_vip_metrics(self) -> Dict[str, Any]:
+        """Returns a consistent thread-safe snapshot of VIP Fastlane loop metrics."""
+        with self._vip_lock:
+            return dict(self._vip_metrics)
+
+    def get_cache_metrics(self) -> Dict[str, Any]:
+        """Returns a consistent thread-safe snapshot of product detail cache metrics."""
+        if hasattr(self, "detail_cache"):
+            return self.detail_cache.get_metrics()
+        return {}
+
+    def get_concurrency_metrics(self) -> Dict[str, Any]:
+        """Returns a consistent thread-safe snapshot of concurrency telemetry."""
+        if hasattr(self, "concurrency_tracker"):
+            return self.concurrency_tracker.get_metrics()
+        return {"global": {}, "stores": {}}
+
+    def get_adaptive_metrics(self) -> Dict[str, Any]:
+        """Returns snapshot of current adaptive scheduler telemetry across all domains."""
+        if hasattr(self, "adaptive_scheduler"):
+            return self.adaptive_scheduler.get_all_metrics()
+        return {}
+
+    def restore_active_cooldowns_from_db(self) -> int:
+        """Restores non-expired store cooldowns from SQLite database on application start."""
+        if not self.db or not hasattr(self.db, "get_active_store_cooldowns"):
+            return 0
+        count = 0
+        try:
+            active = self.db.get_active_store_cooldowns()
+            now_ts = time.time()
+            for domain, info in active.items():
+                rem = float(info.get("cooldown_until_ts", 0)) - now_ts
+                if rem > 0:
+                    self.circuit_breaker.restore_cooldown(
+                        domain=domain,
+                        remaining_seconds=rem,
+                        reason=info.get("reason", "Veritabanindan geri yuklenen cooldown"),
+                    )
+                    count += 1
+                    logger.info(f"[{domain}] Aktif cooldown veritabanindan geri yuklendi ({int(rem)}s kaldi).")
+        except Exception as e:
+            logger.debug(f"Cooldown geri yukleme hatasi: {e}")
+        return count
+
     def _process_product(
         self,
         parsed: ParsedProduct,
@@ -866,9 +1156,9 @@ class PriceTrackerEngine:
         url_lower = parsed.url.lower()
 
         # Prevent flip-flopping across overlapping categories or carousel cards within the same cycle
-        # Prevent false-positive accessories from polluting primary hardware categories
-        if prod_category and is_accessory_for_category(parsed.title, prod_category):
-            logger.debug(f"[Aksesuar Filtrelendi] '{parsed.title}' {prod_category} kategorisine uymadığı için atlandı.")
+        # Prevent false-positive accessories and universal non-hardware junk from polluting database
+        if not is_valid_category_product(parsed.title, prod_category or "") or is_accessory_for_category(parsed.title, prod_category or ""):
+            logger.debug(f"[Aksesuar Filtrelendi] '{parsed.title}' ({prod_category or 'Genel'}) kategorisine uymadığı için atlandı.")
             return
 
         # Strict single-flight cycle deduplication
@@ -890,18 +1180,45 @@ class PriceTrackerEngine:
 
         store_name = self.get_store_label(parsed.url)
 
+        # Extract hardware specification
+        spec = extract_hardware_spec(parsed.title)
+        setattr(parsed, "hardware_spec", spec)
+
+        # Check for candidate new product peer price glitch
+        is_new_candidate_glitch = False
+        if (
+            old_prod is None
+            and not self.is_baseline_run
+            and not is_detail_page
+            and parsed.effective_price > 0
+            and parsed.is_in_stock
+        ):
+            peer = self.db.find_peer_benchmark(parsed.title, exclude_url=parsed.url)
+            if peer and peer.get("min_price", 0) > 0 and parsed.effective_price <= 0.65 * peer["min_price"]:
+                is_new_candidate_glitch = True
+
         # Live Product Detail Verification Gate (Anti-Phantom / Anti-Stale Gate)
         # If an existing product is encountered on a category card with a candidate price drop,
+        # or a newly discovered product triggers a candidate peer price glitch,
         # DO NOT mutate the database or record price_history until we verify against the live detail page!
         if (
             not self.is_baseline_run
             and not is_detail_page
-            and old_prod is not None
-            and old_price is not None
-            and old_price > 0
-            and parsed.effective_price > 0
-            and parsed.effective_price < old_price
+            and (
+                (
+                    old_prod is not None
+                    and old_price is not None
+                    and old_price > 0
+                    and parsed.effective_price > 0
+                    and parsed.effective_price < old_price
+                )
+                or is_new_candidate_glitch
+            )
         ):
+            # Anti-Phantom Gate IRON LAW: ALWAYS bypass cache!
+            if hasattr(self, "detail_cache"):
+                self.detail_cache.record_anti_phantom_bypass()
+
             # 1. Skip if this exact card price was already checked and confirmed stale/phantom
             if hasattr(self, "_stale_card_cache") and self._stale_card_cache.get(parsed.url) == parsed.effective_price:
                 self.db.update_last_checked(parsed.url)
@@ -909,17 +1226,11 @@ class PriceTrackerEngine:
                 return
 
             # 2. Verify with live product detail page
-            verified_prod = None
-            try:
-                active_scraper = self.get_scraper_for_url(parsed.url)
-                if hasattr(active_scraper, "parse_product_page"):
-                    detail_html = active_scraper.fetch_html(parsed.url)
-                    if detail_html:
-                        verified_prod = active_scraper.parse_product_page(detail_html, url=parsed.url)
-            except Exception as e:
+            allowed, reason, is_probe = self.circuit_breaker.can_request(parsed.url)
+            if not allowed:
                 logger.debug(
-                    f"[DOĞRULANAMADI / BİLDİRİM İPTAL EDİLDİ] {parsed.title}: "
-                    f"Canlı ürün sayfası doğrulanamadı ({e}). Hatalı alarmı önlemek için bildirim iptal edildi."
+                    f"[DOGRULANAMADI / DEVRE ACIK] {parsed.title}: "
+                    f"Magaza devresi acik ({reason}). Hatali alarmi onlemek icin dogrulama ve bildirim iptal edildi."
                 )
                 if hasattr(self, "_stale_card_cache"):
                     self._stale_card_cache[parsed.url] = parsed.effective_price
@@ -927,10 +1238,67 @@ class PriceTrackerEngine:
                 stats["scanned_products"] += 1
                 return
 
+            verified_prod = None
+            probe_resolved = False
+            http_latency_ms = 0.0
+            sem_wait_ms = 0.0
+            try:
+                active_scraper = self.get_scraper_for_url(parsed.url)
+                if hasattr(active_scraper, "parse_product_page"):
+                    with self.url_flight_guard(parsed.url) as acquired:
+                        if not acquired:
+                            logger.debug(f"[Anti-Phantom] URL aktif olarak baska gorevce cekiliyor, atlandi: {parsed.url}")
+                            if is_probe and not probe_resolved:
+                                self.circuit_breaker.release_probe(parsed.url)
+                                probe_resolved = True
+                            stats["scanned_products"] += 1
+                            return
+                        c_dom = DomainCircuitBreaker.canonical_domain(parsed.url)
+                        sem = self.get_domain_limiter(c_dom)
+                        t_sem_start = time.perf_counter()
+                        with self.global_limiter.acquire_sync_context(priority=1, timeout=15.0):
+                            with sem.acquire_sync_context(priority=1, timeout=15.0):
+                                sem_wait_ms = (time.perf_counter() - t_sem_start) * 1000.0
+                                t_http_start = time.perf_counter()
+                                try:
+                                    detail_html = active_scraper.fetch_html(parsed.url)
+                                    http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                                except Exception:
+                                    http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                                    raise
+                    if detail_html:
+                        verified_prod = active_scraper.parse_product_page(detail_html, url=parsed.url)
+                        if verified_prod:
+                            self.circuit_breaker.record_success(parsed.url, latency_ms=http_latency_ms)
+                            if hasattr(self, "detail_cache") and getattr(verified_prod, "effective_price", 0) > 0:
+                                self.detail_cache.put(parsed.url, verified_prod, store=store_name)
+                        else:
+                            self.circuit_breaker.record_failure(parsed.url, "Anti-Phantom parse error", latency_ms=http_latency_ms, is_parser_error=True)
+                        probe_resolved = True
+                    else:
+                        self.circuit_breaker.record_failure(parsed.url, "Anti-Phantom empty HTML", latency_ms=http_latency_ms)
+                        probe_resolved = True
+            except Exception as e:
+                self._record_circuit_breaker_error(parsed.url, e, latency_ms=http_latency_ms)
+                probe_resolved = True
+                logger.debug(
+                    f"[DOGRULANAMADI / BILDIRIM IPTAL EDILDI] {parsed.title}: "
+                    f"Canli urun sayfasi dogrulanamadi ({e}). Hatali alarmi onlemek icin bildirim iptal edildi."
+                )
+                if hasattr(self, "_stale_card_cache"):
+                    self._stale_card_cache[parsed.url] = parsed.effective_price
+                self.db.update_last_checked(parsed.url)
+                stats["scanned_products"] += 1
+                return
+            finally:
+                if is_probe and not probe_resolved:
+                    self.circuit_breaker.release_probe(parsed.url)
+                    probe_resolved = True
+
             if not verified_prod:
                 logger.debug(
-                    f"[DOĞRULANAMADI / BİLDİRİM İPTAL EDİLDİ] {parsed.title}: "
-                    f"Canlı ürün detay sayfası doğrulanamadı. Hatalı alarmı önlemek için bildirim iptal edildi."
+                    f"[DOGRULANAMADI / BILDIRIM IPTAL EDILDI] {parsed.title}: "
+                    f"Canli urun detay sayfasi dogrulanamadi. Hatali alarmi onlemek icin bildirim iptal edildi."
                 )
                 if hasattr(self, "_stale_card_cache"):
                     self._stale_card_cache[parsed.url] = parsed.effective_price
@@ -956,6 +1324,7 @@ class PriceTrackerEngine:
                     is_in_stock=False,
                     category=prod_category,
                     seller=getattr(verified_prod, "seller", getattr(parsed, "seller", None)),
+                    hardware_spec=spec,
                 )
                 stats["scanned_products"] += 1
                 return
@@ -979,6 +1348,7 @@ class PriceTrackerEngine:
                     is_in_stock=verified_prod.is_in_stock,
                     category=prod_category,
                     seller=getattr(verified_prod, "seller", getattr(parsed, "seller", None)),
+                    hardware_spec=spec,
                 )
                 stats["scanned_products"] += 1
                 return
@@ -989,15 +1359,70 @@ class PriceTrackerEngine:
                 if not verified_prod.campaign_price and parsed.campaign_price:
                     verified_prod.campaign_price = parsed.campaign_price
             parsed = verified_prod
+            spec = extract_hardware_spec(parsed.title)
+            setattr(parsed, "hardware_spec", spec)
+
+        # Hardware Drift Check & Baseline Reset (Prebuilt PC Component Swap Shield)
+        if old_prod is not None and not self.is_baseline_run:
+            old_spec = old_prod.get("hardware_spec")
+            if isinstance(old_spec, str):
+                try:
+                    old_spec = json.loads(old_spec) if old_spec.strip() else None
+                except Exception:
+                    old_spec = None
+            if not old_spec and old_prod.get("title"):
+                old_spec = extract_hardware_spec(old_prod["title"])
+
+            is_system_cat = any(
+                k in (prod_category or "").lower()
+                for k in ["hazır sistem", "hazir sistem", "oem", "sistem", "masaüstü", "masaustu", "gaming pc", "bilgisayar"]
+            )
+            has_both_gpus = bool(old_spec and old_spec.get("gpu") and spec and spec.get("gpu"))
+
+            if is_system_cat or has_both_gpus:
+                is_drift, changes = detect_hardware_drift(old_spec, spec)
+                if is_drift:
+                    logger.warning(
+                        f"[DONANIM SAPMASI / SAHTE İNDİRİM ENGELLENDİ] {parsed.title}: {changes}"
+                    )
+                    self.db.update_hardware_spec(
+                        parsed.url, spec, reset_lowest=True, new_price=parsed.effective_price
+                    )
+                    prod_to_send = dict(old_prod) if isinstance(old_prod, (dict, collections.abc.Mapping)) else old_prod
+                    if isinstance(prod_to_send, dict):
+                        prod_to_send["title"] = parsed.title
+                        prod_to_send["store"] = store_name
+                        prod_to_send["category"] = prod_category
+                        prod_to_send["hardware_spec"] = spec
+                    old_price_val = None
+                    if isinstance(old_prod, (dict, collections.abc.Mapping)):
+                        old_price_val = old_prod.get("current_price")
+                    elif old_prod is not None:
+                        old_price_val = getattr(old_prod, "current_price", None)
+                    if old_price_val is None:
+                        old_price_val = old_price
+                    self.notifier.send_hardware_drift(
+                        prod_to_send or parsed,
+                        old_spec,
+                        spec,
+                        changes,
+                        parsed.effective_price,
+                        old_price=old_price_val,
+                    )
+                    if hasattr(self, "_product_cache") and self._product_cache is not None:
+                        self._product_cache[parsed.url] = self.db.get_product_by_url(parsed.url)
+                    stats["scanned_products"] += 1
+                    return
 
         # Fast path: If product is already known and completely unchanged, avoid expensive SQLite lock contention
         if (
-            not self.is_baseline_run
+            (not self.is_baseline_run or is_detail_page)
             and old_prod is not None
             and old_price is not None
             and abs(parsed.effective_price - old_price) < 0.01
             and bool(parsed.is_in_stock) == bool(old_stock)
             and abs((getattr(parsed, "coupon_discount", None) or 0.0) - (old_prod.get("coupon_discount") or 0.0)) < 0.01
+            and (not old_prod.get("title") or parsed.title == old_prod.get("title"))
         ):
             if hasattr(self, "_unchanged_urls") and self._unchanged_urls is not None:
                 self._unchanged_urls.append(parsed.url)
@@ -1016,6 +1441,7 @@ class PriceTrackerEngine:
             seller=getattr(parsed, "seller", None),
             coupon_discount=getattr(parsed, "coupon_discount", None),
             coupon_description=getattr(parsed, "coupon_description", None),
+            hardware_spec=spec,
         )
         if hasattr(self, "_product_cache") and self._product_cache is not None:
             self._product_cache[parsed.url] = updated_row
@@ -1047,6 +1473,11 @@ class PriceTrackerEngine:
                     target_key = (parsed.url, kw)
                     if target_key not in self._alerted_targets:
                         self._alerted_targets.add(target_key)
+                        if hasattr(self, "db") and self.db and hasattr(self.db, "record_alerted_target"):
+                            try:
+                                self.db.record_alerted_target(parsed.url, kw, parsed.effective_price)
+                            except Exception as e:
+                                logger.debug(f"Hedef bildirimi DB'ye kaydedilemedi: {e}")
                         self.notifier.send_target_hit(updated_row, rule)
                         if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
                             try:
@@ -1090,8 +1521,10 @@ class PriceTrackerEngine:
                         old_price=old_peer_price,
                         new_price=parsed.effective_price,
                         is_lowest=True,
+                        hardware_spec=spec,
                     )
-                    self.db.record_alert(updated_row["id"], parsed.effective_price)
+                    if hasattr(self.db, "record_alert"):
+                        self.db.record_alert(updated_row["id"], parsed.effective_price)
                     stats["price_drops"] += 1
                 else:
                     logger.info(f"[Yeni Ürün Taban Kaydı] {parsed.title} ({parsed.effective_price} TL)")
@@ -1133,11 +1566,12 @@ class PriceTrackerEngine:
                         url=parsed.url,
                         old_price=old_price,
                         new_price=new_price,
+                        category=prod_category,
                     )
 
                     if is_qualified:
                         # Anti-Spam / Cooldown Gate: Prevent duplicate alerts for the same or higher price within cooldown window
-                        last_alert = self.db.get_last_alert(updated_row["id"])
+                        last_alert = self.db.get_last_alert(updated_row["id"]) if hasattr(self.db, "get_last_alert") else None
                         if last_alert and last_alert.get("price") is not None:
                             last_alert_p = float(last_alert["price"])
                             last_alert_t = last_alert.get("alerted_at")
@@ -1204,8 +1638,10 @@ class PriceTrackerEngine:
                             is_glitch=is_glitch,
                             is_all_time_low=is_all_time_low,
                             cross_store_matches=cross_store_matches,
+                            hardware_spec=spec,
                         )
-                        self.db.record_alert(updated_row["id"], new_price)
+                        if hasattr(self.db, "record_alert"):
+                            self.db.record_alert(updated_row["id"], new_price)
                         if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
                             try:
                                 self.discord_notifier.send_price_drop(
@@ -1227,6 +1663,61 @@ class PriceTrackerEngine:
                             f"[Filtrelendi / Eşik Altı]{vip_tag} {parsed.title}: -{saving_tl:.2f} TL (%{discount_pct:.1f})"
                         )
 
+    def _record_circuit_breaker_error(
+        self,
+        url: str,
+        exc: Exception,
+        latency_ms: Optional[float] = None,
+        is_parser_error: bool = False,
+    ) -> bool:
+        """
+        Classifies an HTTP exception or scraping failure and records it on the domain's circuit breaker.
+        Extracts HTTP status codes and Retry-After headers from response objects when available.
+        """
+        status_code = getattr(exc, "status_code", None)
+        retry_after = None
+
+        resp = getattr(exc, "response", None)
+        if resp is not None:
+            if status_code is None:
+                status_code = getattr(resp, "status_code", None)
+            headers = getattr(resp, "headers", {}) or {}
+            retry_after = headers.get("Retry-After") or headers.get("retry-after")
+
+        err_str = str(exc).lower()
+
+        if isinstance(exc, RuntimeError) and "is closed" in err_str:
+            self.circuit_breaker.abort_probe(url)
+            return False
+
+        # Fallback inspection from string if response object was absent
+        if status_code is None:
+            if getattr(exc, "status_code", None):
+                status_code = getattr(exc, "status_code")
+            elif any(k in err_str for k in ["403", "forbidden", "cloudflare", "challenge"]):
+                status_code = 403
+            elif any(k in err_str for k in ["429", "too many requests", "rate limit"]):
+                status_code = 429
+            elif any(k in err_str for k in ["captcha", "bot koruması", "bot korumasi", "validatecaptcha"]):
+                status_code = 503
+            elif any(k in err_str for k in ["404", "not found"]):
+                status_code = 404
+            elif any(k in err_str for k in ["503", "service unavailable"]):
+                status_code = 503
+            elif any(k in err_str for k in ["502", "bad gateway"]):
+                status_code = 502
+            elif any(k in err_str for k in ["504", "gateway timeout"]):
+                status_code = 504
+
+        return self.circuit_breaker.record_failure(
+            domain=url,
+            error_msg_or_status=str(exc),
+            status_code=status_code,
+            retry_after=retry_after,
+            latency_ms=latency_ms,
+            is_parser_error=is_parser_error,
+        )
+
     @staticmethod
     def interleave_targets(targets: List[Any]) -> List[Any]:
         """
@@ -1234,12 +1725,11 @@ class PriceTrackerEngine:
         Prevents hitting the same store domain repeatedly in rapid bursts.
         """
         from collections import defaultdict, deque
-        from urllib.parse import urlparse
 
         grouped = defaultdict(deque)
         for t in targets:
             url = t.get("url", "") if isinstance(t, dict) else str(t)
-            domain = urlparse(url).netloc.lower() or "other"
+            domain = DomainCircuitBreaker.canonical_domain(url)
             grouped[domain].append(t)
 
         interleaved = []
@@ -1284,26 +1774,23 @@ class PriceTrackerEngine:
 
     def is_target_due(self, item: Any) -> bool:
         """
-        Checks whether a target (category or discovery query) is due to run in the current cycle.
-        All categories (including all pagination pages) and direct products run every cycle.
-        Items explicitly marked with 'discovery: true' run periodically (e.g. every 4 cycles).
+        Checks whether a target is due to run in the current cycle.
+        Evaluates both static tier/discovery rules and dynamic domain-level adaptive scheduling.
         """
         if not isinstance(item, dict):
             return True
-        if self.is_baseline_run:
+        if getattr(self, "is_baseline_run", False):
             return True
         if item.get("discovery"):
             interval = int(item.get("cycle_interval") or self.discovery_cycle_interval or 4)
-            if interval <= 1:
-                return True
-            current = max(1, getattr(self, "current_cycle", 1))
-            return ((current - 1) % interval) == 0
+            if interval > 1:
+                current = max(1, getattr(self, "current_cycle", 1))
+                if ((current - 1) % interval) != 0:
+                    return False
 
         # Tiered Polling Support: VIP runs every cycle; relaxed runs every 3; custom standard runs by interval
         tier = str(item.get("tier") or "").lower()
-        if tier == "vip":
-            return True
-        elif tier == "relaxed":
+        if tier == "relaxed":
             interval = int(item.get("cycle_interval") or 3)
             current = max(1, getattr(self, "current_cycle", 1))
             return ((current - 1) % interval) == 0
@@ -1311,6 +1798,34 @@ class PriceTrackerEngine:
             interval = int(item.get("cycle_interval") or 2)
             current = max(1, getattr(self, "current_cycle", 1))
             return ((current - 1) % interval) == 0
+        elif tier == "vip":
+            return True
+
+        if item.get("discovery"):
+            interval = int(item.get("cycle_interval") or self.discovery_cycle_interval or 4)
+            if interval > 1:
+                current = max(1, getattr(self, "current_cycle", 1))
+                return ((current - 1) % interval) == 0
+
+        # Dynamic Adaptive Scheduler Check (for untiered categories and products)
+        url = item.get("url", "")
+        if url and hasattr(self, "adaptive_scheduler"):
+            domain = DomainCircuitBreaker.canonical_domain(url)
+            due, reason, rem = self.adaptive_scheduler.is_domain_due(domain)
+            if not due:
+                # If store circuit breaker is explicitly OPEN, skip to prevent rate limit / 429
+                if "open" in reason.lower() or "devre kesici" in reason.lower():
+                    logger.debug(f"[{domain}] Hedef devre kesici acik oldugu icin atlandi: {reason}")
+                    return False
+                # Primary core retail categories must never be skipped by artificial interval timing
+                primary_domains = {
+                    "hepsiburada.com", "vatanbilgisayar.com", "mediamarkt.com.tr",
+                    "amazon.com.tr", "itopya.com", "incehesap.com", "teknosa.com", "trendyol.com"
+                }
+                if domain in primary_domains:
+                    return True
+                logger.debug(f"[{domain}] Hedef adaptif zamanlama nedeniyle atlandi: {reason}")
+                return False
 
         return True
 
@@ -1349,6 +1864,8 @@ class PriceTrackerEngine:
             self._coupon_cursor_idx = 0
 
         total = len(rows)
+        if total <= 0:
+            return 0
         batch = []
         for i in range(min(batch_size, total)):
             idx = (self._coupon_cursor_idx + i) % total
@@ -1359,48 +1876,92 @@ class PriceTrackerEngine:
 
         def _check_single_coupon_item(item: Dict[str, Any]) -> int:
             url = item["url"]
-            try:
-                scraper = self.get_scraper_for_url(url)
-                if not hasattr(scraper, "parse_product_page"):
-                    return 0
-                html = scraper.fetch_html(url)
-                if not html:
-                    return 0
-                parsed = scraper.parse_product_page(html, url=url)
-                if not parsed:
+            # 1. URL in-flight guard to avoid race conditions with main crawler / VIP Fastlane
+            with self.url_flight_guard(url) as acquired:
+                if not acquired:
+                    logger.debug(f"[Kupon Denetleyici] URL başka bir görevce çekiliyor, atlandı: {url}")
                     return 0
 
-                if any(kw in item["title"].lower() for kw in ["7800x3d", "9800x3d"]):
-                    if not is_pure_cpu(parsed.title or item["title"]):
+                # 2. Circuit Breaker Gate (Respects OPEN and HALF_OPEN probe in flight)
+                allowed, reason, is_probe = self.circuit_breaker.can_request(url)
+                if not allowed:
+                    logger.debug(f"[Kupon Denetleyici] Devre kesici aktif ({reason}), kupon atlandı: {url}")
+                    return 0
+
+                probe_resolved = False
+                http_latency_ms = 0.0
+                sem_wait_ms = 0.0
+                try:
+                    scraper = self.get_scraper_for_url(url)
+                    if not hasattr(scraper, "parse_product_page"):
+                        if is_probe and not probe_resolved:
+                            self.circuit_breaker.release_probe(url)
+                            probe_resolved = True
+                        return 0
+                    c_dom = DomainCircuitBreaker.canonical_domain(url)
+                    sem = self.get_domain_limiter(c_dom)
+                    t_sem_start = time.perf_counter()
+                    with self.global_limiter.acquire_sync_context(priority=1):
+                        with sem.acquire_sync_context(priority=1):
+                            sem_wait_ms = (time.perf_counter() - t_sem_start) * 1000.0
+                            t_http_start = time.perf_counter()
+                            try:
+                                html = scraper.fetch_html(url)
+                                http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                            except Exception:
+                                http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                                raise
+                    if not html:
+                        self.circuit_breaker.record_failure(url, "Empty coupon HTML", latency_ms=http_latency_ms)
+                        probe_resolved = True
                         return 0
 
-                if parsed.coupon_discount and parsed.coupon_discount > 0:
-                    updated_row, is_new, is_price_drop = self.db.upsert_product(
-                        url=url,
-                        title=parsed.title or item["title"],
-                        store=item["store"],
-                        normal_price=parsed.normal_price,
-                        campaign_price=parsed.campaign_price,
-                        campaign_name=parsed.campaign_name,
-                        is_in_stock=parsed.is_in_stock,
-                        category=item["category"],
-                        seller=getattr(parsed, "seller", item.get("seller")),
-                        coupon_discount=parsed.coupon_discount,
-                        coupon_description=parsed.coupon_description,
-                    )
-                    if is_price_drop:
-                        logger.info(
-                            f"🎟️ [KUPON YAKALANDI] {item['title']}: "
-                            f"{parsed.coupon_discount:,.2f} TL kupon! Net Fiyat: {parsed.effective_price:,.2f} TL"
+                    self.circuit_breaker.record_success(url, latency_ms=http_latency_ms)
+                    probe_resolved = True
+
+                    parsed = scraper.parse_product_page(html, url=url)
+                    if not parsed:
+                        self.circuit_breaker.record_failure(url, "Coupon parse error", latency_ms=http_latency_ms, is_parser_error=True)
+                        return 0
+
+                    if any(kw in item["title"].lower() for kw in ["7800x3d", "9800x3d"]):
+                        if not is_pure_cpu(parsed.title or item["title"]):
+                            return 0
+
+                    if parsed.coupon_discount and parsed.coupon_discount > 0:
+                        updated_row, is_new, is_price_drop = self.db.upsert_product(
+                            url=url,
+                            title=parsed.title or item["title"],
+                            store=item["store"],
+                            normal_price=parsed.normal_price,
+                            campaign_price=parsed.campaign_price,
+                            campaign_name=parsed.campaign_name,
+                            is_in_stock=parsed.is_in_stock,
+                            category=item["category"],
+                            seller=getattr(parsed, "seller", item.get("seller")),
+                            coupon_discount=parsed.coupon_discount,
+                            coupon_description=parsed.coupon_description,
                         )
-                        self.notifier.send_price_drop(
-                            updated_row,
-                            old_price=item["current_price"],
-                            new_price=parsed.effective_price,
-                        )
-                    return 1
-            except Exception as e:
-                logger.debug(f"Kupon arka plan kontrol hatası ({url}): {e}")
+                        if is_price_drop:
+                            logger.info(
+                                f"🎟️ [KUPON YAKALANDI] {item['title']}: "
+                                f"{parsed.coupon_discount:,.2f} TL kupon! Net Fiyat: {parsed.effective_price:,.2f} TL"
+                            )
+                            self.notifier.send_price_drop(
+                                updated_row,
+                                old_price=item["current_price"],
+                                new_price=parsed.effective_price,
+                            )
+                        return 1
+                except Exception as e:
+                    self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+                    probe_resolved = True
+                    logger.debug(f"Kupon arka plan kontrol hatası ({url}): {e}")
+                    return 0
+                finally:
+                    if is_probe and not probe_resolved:
+                        self.circuit_breaker.release_probe(url)
+                        probe_resolved = True
             return 0
 
         import concurrent.futures
@@ -1444,8 +2005,10 @@ class PriceTrackerEngine:
 
         # 1. Category Listing Pages (Interleaved across retailers; respects periodic discovery intervals)
         active_categories = [c for c in self.categories if self.is_target_due(c)]
+        active_products = [p for p in self.products if self.is_target_due(p)]
         interleaved_categories = self.interleave_targets(active_categories)
-        interleaved_products = self.interleave_targets(self.products)
+        interleaved_products = self.interleave_targets(active_products)
+        domain_cycle_stats = collections.defaultdict(lambda: {"targets_executed": 0, "errors": 0, "had_429": False})
         total_targets = len(interleaved_categories) + len(interleaved_products)
         current_target_idx = 0
 
@@ -1466,9 +2029,36 @@ class PriceTrackerEngine:
                 product_count=self._get_product_count(),
             )
 
+            allowed, reason, is_probe = self.circuit_breaker.can_request(url)
+            if not allowed:
+                logger.debug(f"[{store_label}] Devre kesici aktif ({reason}), kategori atlandi: {category_name or url}")
+                continue
+
+            probe_resolved = False
+            http_latency_ms = 0.0
+            sem_wait_ms = 0.0
             try:
                 active_scraper = self.get_scraper_for_url(url)
-                html = active_scraper.fetch_html(url)
+                c_dom = DomainCircuitBreaker.canonical_domain(url)
+                sem = self.get_domain_limiter(c_dom)
+                t_sem_start = time.perf_counter()
+                with self.global_limiter.acquire_sync_context(priority=1):
+                    with sem.acquire_sync_context(priority=1):
+                        sem_wait_ms = (time.perf_counter() - t_sem_start) * 1000.0
+                        t_http_start = time.perf_counter()
+                        try:
+                            html = active_scraper.fetch_html(url)
+                            http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                        except Exception:
+                            http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                            raise
+                if not html:
+                    self.circuit_breaker.record_failure(url, "Empty category HTML response", latency_ms=http_latency_ms)
+                    probe_resolved = True
+                    continue
+                self.circuit_breaker.record_success(url, latency_ms=http_latency_ms)
+                probe_resolved = True
+
                 products = active_scraper.parse_category_page(html)
                 stats["scanned_categories"] += 1
                 cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
@@ -1480,12 +2070,17 @@ class PriceTrackerEngine:
                         notify_restock=cat_notify_restock,
                     )
             except Exception as e:
-                if any(k in str(e).lower() for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
-                    self.ui.log_warning(f"[{store_label}] Site geçici koruma/Cloudflare modunda olduğu için atlandı: {category_name or url}")
+                self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+                probe_resolved = True
+                if any(k in str(e).lower() for k in ["bakim", "403", "503", "koruma", "cloudflare"]):
+                    self.ui.log_warning(f"[{store_label}] Site gecici koruma/Cloudflare modunda oldugu icin atlandi: {category_name or url}")
                 else:
-                    self.ui.log_error(f"[{store_label}] Kategori taranırken hata oluştu ({url}): {e}")
+                    self.ui.log_error(f"[{store_label}] Kategori taranirken hata olustu ({url}): {e}")
                 stats["errors"] += 1
             finally:
+                if is_probe and not probe_resolved:
+                    self.circuit_breaker.release_probe(url)
+                    probe_resolved = True
                 self._apply_jitter()
 
         # 2. Direct Product Detail Pages (Interleaved across stores)
@@ -1501,17 +2096,46 @@ class PriceTrackerEngine:
 
             self.ui.update_progress(
                 store=store_label,
-                target_name=f"Özel: {category_name or 'Ürün'}",
+                target_name=f"Ozel: {category_name or 'Urun'}",
                 current=current_target_idx,
                 total=total_targets,
                 product_count=self._get_product_count(),
             )
 
+            allowed, reason, is_probe = self.circuit_breaker.can_request(url)
+            if not allowed:
+                logger.debug(f"[{store_label}] Devre kesici aktif ({reason}), ozel urun atlandi: {category_name or url}")
+                continue
+
+            probe_resolved = False
+            http_latency_ms = 0.0
+            sem_wait_ms = 0.0
             try:
                 active_scraper = self.get_scraper_for_url(url)
-                html = active_scraper.fetch_html(url)
+                c_dom = DomainCircuitBreaker.canonical_domain(url)
+                sem = self.get_domain_limiter(c_dom)
+                t_sem_start = time.perf_counter()
+                with self.global_limiter.acquire_sync_context(priority=1):
+                    with sem.acquire_sync_context(priority=1):
+                        sem_wait_ms = (time.perf_counter() - t_sem_start) * 1000.0
+                        t_http_start = time.perf_counter()
+                        try:
+                            html = active_scraper.fetch_html(url)
+                            http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                        except Exception:
+                            http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                            raise
+                if not html:
+                    self.circuit_breaker.record_failure(url, "Empty product HTML", latency_ms=http_latency_ms)
+                    probe_resolved = True
+                    continue
+                self.circuit_breaker.record_success(url, latency_ms=http_latency_ms)
+                probe_resolved = True
+
                 prod = active_scraper.parse_product_page(html, url=url)
                 if prod:
+                    if hasattr(self, "detail_cache") and getattr(prod, "effective_price", 0) > 0:
+                        self.detail_cache.put(url, prod, store=store_label)
                     self._process_product(
                         prod,
                         category=category_name,
@@ -1519,13 +2143,20 @@ class PriceTrackerEngine:
                         notify_restock=notify_restock,
                         is_detail_page=True,
                     )
-            except Exception as e:
-                if any(k in str(e).lower() for k in ["bakım", "403", "503", "koruma", "cloudflare", "captcha"]):
-                    self.ui.log_warning(f"[{store_label}] Ürün sayfası geçici koruma/CAPTCHA modunda olduğu için atlandı: {category_name or url}")
                 else:
-                    self.ui.log_error(f"[{store_label}] Ürün sayfası taranırken hata oluştu ({url}): {e}")
+                    self.circuit_breaker.record_failure(url, "Product parse error", latency_ms=http_latency_ms, is_parser_error=True)
+            except Exception as e:
+                self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+                probe_resolved = True
+                if any(k in str(e).lower() for k in ["bakim", "403", "503", "koruma", "cloudflare"]):
+                    self.ui.log_warning(f"[{store_label}] Urun sayfasi gecici koruma/CAPTCHA modunda oldugu icin atlandi: {category_name or url}")
+                else:
+                    self.ui.log_error(f"[{store_label}] Urun sayfasi taranirken hata olustu ({url}): {e}")
                 stats["errors"] += 1
             finally:
+                if is_probe and not probe_resolved:
+                    self.circuit_breaker.release_probe(url)
+                    probe_resolved = True
                 self._apply_jitter()
 
         self.ui.clear_progress()
@@ -1674,20 +2305,27 @@ class PriceTrackerEngine:
             return None
 
         domain_semaphores: Dict[str, asyncio.Semaphore] = {}
-        global_concurrency = getattr(self, "global_concurrency_limit", 10)
-        global_semaphore = asyncio.Semaphore(global_concurrency)
+        known_retailers = [
+            "hepsiburada.com", "vatanbilgisayar.com", "incehesap.com",
+            "itopya.com", "gaming.gen.tr", "tebilon.com", "sinerji.gen.tr",
+            "amazon.com.tr", "mediamarkt.com.tr", "teknosa.com"
+        ]
+        total_cap = sum(self._get_domain_limit(d) for d in known_retailers)
+        global_concurrency = getattr(self, "global_concurrency_limit", max(50, total_cap))
+        if hasattr(self, "global_limiter") and self.global_limiter:
+            global_semaphore = self.global_limiter
+        else:
+            global_semaphore = UnifiedConcurrencyLimiter("global", capacity=global_concurrency)
+            self.global_limiter = global_semaphore
 
         def _get_domain(u: str) -> str:
-            try:
-                return urlparse(u).netloc.lower() or "other"
-            except Exception:
-                return "other"
+            return DomainCircuitBreaker.canonical_domain(u)
 
         def _get_domain_limit(d: str) -> int:
             if "hepsiburada" in d:
                 return 8
             if "amazon" in d:
-                return 3
+                return 1
             if "incehesap" in d:
                 return 6
             if "vatan" in d:
@@ -1708,8 +2346,10 @@ class PriceTrackerEngine:
 
         self.current_cycle += 1
         active_categories = [c for c in self.categories if self.is_target_due(c)]
+        active_products = [p for p in self.products if self.is_target_due(p)]
         interleaved_categories = self.interleave_targets(active_categories)
-        interleaved_products = self.interleave_targets(self.products)
+        interleaved_products = self.interleave_targets(active_products)
+        domain_cycle_stats = collections.defaultdict(lambda: {"targets_executed": 0, "errors": 0, "had_429": False})
         total_targets = len(interleaved_categories) + len(interleaved_products)
         completed_targets = 0
 
@@ -1721,37 +2361,118 @@ class PriceTrackerEngine:
                 return
 
             domain = _get_domain(url)
-            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(_get_domain_limit(domain)))
+            sem = self.get_domain_semaphore(domain)
             store_label = self.get_store_label(url)
+
+            allowed, reason, is_probe = self.circuit_breaker.can_request(url)
+            if not allowed:
+                logger.debug(f"[{store_label}] Devre kesici aktif ({reason}), kategori atlandi: {category_name or url}")
+                completed_targets += 1
+                self.ui.update_progress(
+                    store=store_label,
+                    target_name=category_name or "Genel Kategori",
+                    current=completed_targets,
+                    total=total_targets,
+                    product_count=cached_product_count + stats.get("new_products", 0),
+                )
+                return
+
+            probe_resolved = False
+            http_latency_ms = 0.0
+            sem_wait_ms = 0.0
+            if hasattr(self, "concurrency_tracker"):
+                self.concurrency_tracker.task_enqueued(domain)
 
             try:
                 active_scraper = self.get_scraper_for_url(url)
                 sess = _get_session_for_domain(domain)
-                async with global_semaphore:
-                    async with sem:
-                        html = await active_scraper.fetch_html_async(url, session=sess)
+                with self.url_flight_guard(url, is_category=True) as acquired:
+                    if not acquired:
+                        logger.debug(f"[_scrape_category] URL baska bir gorevce cekiliyor, atlandi: {url}")
+                        if is_probe and not probe_resolved:
+                            self.circuit_breaker.release_probe(url)
+                            probe_resolved = True
+                        return
+                    t_sem_start = time.perf_counter()
+                    async with global_semaphore.acquire_context(priority=1):
+                        async with sem.acquire_context(priority=1):
+                            if not is_probe and self.circuit_breaker.get_domain_state(url) == DomainCircuitBreaker.STATE_OPEN:
+                                logger.debug(f"[{store_label}] Devre kesici aktif (OPEN), kategori atlandi: {category_name or url}")
+                                completed_targets += 1
+                                self.ui.update_progress(
+                                    store=store_label,
+                                    target_name=category_name,
+                                    current=completed_targets,
+                                    total=total_targets,
+                                    product_count=cached_product_count + stats.get("new_products", 0),
+                                )
+                                return
+                            sem_wait_ms = (time.perf_counter() - t_sem_start) * 1000.0
+                            if hasattr(self, "concurrency_tracker"):
+                                self.concurrency_tracker.request_started(domain, sem_wait_ms)
+                            t_http_start = time.perf_counter()
+                            try:
+                                html = await active_scraper.fetch_html_async(url, session=sess)
+                                http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                                if hasattr(self, "concurrency_tracker"):
+                                    self.concurrency_tracker.request_finished(domain, http_latency_ms)
+                            except Exception as http_err:
+                                http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                                is_to = isinstance(http_err, (asyncio.TimeoutError, TimeoutError)) or "timeout" in str(http_err).lower()
+                                if hasattr(self, "concurrency_tracker"):
+                                    self.concurrency_tracker.request_failed(domain, http_latency_ms, is_timeout=is_to)
+                                raise
+
+                if not html:
+                    self.circuit_breaker.record_failure(url, "Empty category HTML response", latency_ms=http_latency_ms)
+                    probe_resolved = True
+                    domain_cycle_stats[domain]["targets_executed"] += 1
+                    domain_cycle_stats[domain]["errors"] += 1
+                    if hasattr(self, "adaptive_scheduler"):
+                        self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=False)
+                    return
+
+                self.circuit_breaker.record_success(url, latency_ms=http_latency_ms)
+                probe_resolved = True
+                domain_cycle_stats[domain]["targets_executed"] += 1
+                if hasattr(self, "adaptive_scheduler"):
+                    self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=True)
 
                 products = await loop.run_in_executor(executor, active_scraper.parse_category_page, html)
 
                 cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
                 stats["scanned_categories"] += 1
                 for prod in products:
-                    self._process_product(
+                    await asyncio.to_thread(
+                        self._process_product,
                         prod,
                         category=category_name,
                         stats=stats,
                         notify_restock=cat_notify_restock,
                     )
             except Exception as e:
+                self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+                probe_resolved = True
                 stats["errors"] += 1
+                domain_cycle_stats[domain]["targets_executed"] += 1
+                domain_cycle_stats[domain]["errors"] += 1
                 err_str = str(e).lower()
-                if any(k in err_str for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
-                    self.ui.log_warning(f"[{store_label}] Site geçici koruma/Cloudflare modunda olduğu için atlandı: {category_name or url}")
+                is_429 = ("429" in err_str or "rate limit" in err_str or getattr(e, "status_code", None) == 429)
+                if is_429:
+                    domain_cycle_stats[domain]["had_429"] = True
+                if hasattr(self, "adaptive_scheduler"):
+                    self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=False, is_429=is_429)
+                err_str = str(e).lower()
+                if any(k in err_str for k in ["bakim", "403", "503", "koruma", "cloudflare"]):
+                    self.ui.log_warning(f"[{store_label}] Site gecici koruma/Cloudflare modunda oldugu icin atlandi: {category_name or url}")
                 elif any(k in err_str for k in ["nameresolutionerror", "getaddrinfo", "11002", "failed to resolve", "could not resolve host"]):
-                    self.ui.log_warning(f"[{store_label}] Geçici DNS/bağlantı yoğunluğu nedeniyle atlandı: {category_name or url}")
+                    self.ui.log_warning(f"[{store_label}] Gecici DNS/baglanti yogunlugu nedeniyle atlandi: {category_name or url}")
                 else:
-                    self.ui.log_error(f"[{store_label}] Kategori taranırken hata oluştu ({url}): {e}")
+                    self.ui.log_error(f"[{store_label}] Kategori taranirken hata olustu ({url}): {e}")
             finally:
+                if is_probe and not probe_resolved:
+                    self.circuit_breaker.release_probe(url)
+                    probe_resolved = True
                 completed_targets += 1
                 self.ui.update_progress(
                     store=store_label,
@@ -1771,19 +2492,102 @@ class PriceTrackerEngine:
 
             url_lower = url.lower()
             if any(p in url_lower for p in ["/s?", "sayfa=", "?filtreler=", "-fiyatlari/"]) or url_lower.endswith("/s"):
-                logger.warning(f"Kategori/Arama linki 'products' altında tespit edildi ve atlandı: {url}")
+                logger.warning(f"Kategori/Arama linki 'products' altinda tespit edildi ve atlandi: {url}")
                 return
 
             domain = _get_domain(url)
-            sem = domain_semaphores.setdefault(domain, asyncio.Semaphore(_get_domain_limit(domain)))
+            sem = self.get_domain_semaphore(domain)
             store_label = self.get_store_label(url)
+
+            # Check ProductDetailCache for existing unexpired product detail
+            if hasattr(self, "detail_cache"):
+                cached_entry = self.detail_cache.get(url)
+                if cached_entry is not None and cached_entry.parsed_product:
+                    self.detail_cache.record_skipped_fetch()
+                    await asyncio.to_thread(
+                        self._process_product,
+                        cached_entry.parsed_product,
+                        category=category_name,
+                        stats=stats,
+                        notify_restock=notify_restock,
+                        is_detail_page=True,
+                    )
+                    completed_targets += 1
+                    self.ui.update_progress(
+                        store=store_label,
+                        target_name=f"Ozel: {category_name or 'Urun'} (Cache)",
+                        current=completed_targets,
+                        total=total_targets,
+                        product_count=cached_product_count + stats.get("new_products", 0),
+                    )
+                    return
+
+            allowed, reason, is_probe = self.circuit_breaker.can_request(url)
+            if not allowed:
+                logger.debug(f"[{store_label}] Devre kesici aktif ({reason}), ozel urun atlandi: {category_name or url}")
+                completed_targets += 1
+                self.ui.update_progress(
+                    store=store_label,
+                    target_name=f"Ozel: {category_name or 'Urun'}",
+                    current=completed_targets,
+                    total=total_targets,
+                    product_count=cached_product_count + stats.get("new_products", 0),
+                )
+                return
+
+            probe_resolved = False
+            http_latency_ms = 0.0
+            sem_wait_ms = 0.0
+            if hasattr(self, "concurrency_tracker"):
+                self.concurrency_tracker.task_enqueued(domain)
 
             try:
                 active_scraper = self.get_scraper_for_url(url)
                 sess = _get_session_for_domain(domain)
-                async with global_semaphore:
-                    async with sem:
-                        html = await active_scraper.fetch_html_async(url, session=sess)
+                t_sem_start = time.perf_counter()
+                async with global_semaphore.acquire_context(priority=1):
+                    async with sem.acquire_context(priority=1):
+                        if not is_probe and self.circuit_breaker.get_domain_state(url) == DomainCircuitBreaker.STATE_OPEN:
+                            logger.debug(f"[{store_label}] Devre kesici aktif (OPEN), ozel urun atlandi: {category_name or url}")
+                            completed_targets += 1
+                            self.ui.update_progress(
+                                store=store_label,
+                                target_name=f"Ozel: {category_name or 'Urun'}",
+                                current=completed_targets,
+                                total=total_targets,
+                                product_count=cached_product_count + stats.get("new_products", 0),
+                            )
+                            return
+                        sem_wait_ms = (time.perf_counter() - t_sem_start) * 1000.0
+                        if hasattr(self, "concurrency_tracker"):
+                            self.concurrency_tracker.request_started(domain, sem_wait_ms)
+                        t_http_start = time.perf_counter()
+                        try:
+                            html = await active_scraper.fetch_html_async(url, session=sess)
+                            http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                            if hasattr(self, "concurrency_tracker"):
+                                self.concurrency_tracker.request_finished(domain, http_latency_ms)
+                        except Exception as http_err:
+                            http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                            is_to = isinstance(http_err, (asyncio.TimeoutError, TimeoutError)) or "timeout" in str(http_err).lower()
+                            if hasattr(self, "concurrency_tracker"):
+                                self.concurrency_tracker.request_failed(domain, http_latency_ms, is_timeout=is_to)
+                            raise
+
+                if not html:
+                    self.circuit_breaker.record_failure(url, "Empty product HTML", latency_ms=http_latency_ms)
+                    probe_resolved = True
+                    domain_cycle_stats[domain]["targets_executed"] += 1
+                    domain_cycle_stats[domain]["errors"] += 1
+                    if hasattr(self, "adaptive_scheduler"):
+                        self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=False)
+                    return
+
+                self.circuit_breaker.record_success(url, latency_ms=http_latency_ms)
+                probe_resolved = True
+                domain_cycle_stats[domain]["targets_executed"] += 1
+                if hasattr(self, "adaptive_scheduler"):
+                    self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=True)
 
                 def _parse_prod():
                     return active_scraper.parse_product_page(html, url=url) if html else None
@@ -1791,49 +2595,86 @@ class PriceTrackerEngine:
                 prod = await loop.run_in_executor(executor, _parse_prod)
 
                 if prod:
-                    self._process_product(
+                    if hasattr(self, "detail_cache") and getattr(prod, "effective_price", 0) > 0:
+                        self.detail_cache.put(url, prod, store=store_label)
+                    await asyncio.to_thread(
+                        self._process_product,
                         prod,
                         category=category_name,
                         stats=stats,
                         notify_restock=notify_restock,
                         is_detail_page=True,
                     )
-            except Exception as e:
-                stats["errors"] += 1
-                err_str = str(e).lower()
-                if any(k in err_str for k in ["bakım", "403", "503", "koruma", "cloudflare"]):
-                    self.ui.log_warning(f"[{store_label}] Ürün sayfası geçici koruma/503 modunda olduğu için atlandı: {category_name or url}")
-                elif any(k in err_str for k in ["nameresolutionerror", "getaddrinfo", "11002", "failed to resolve", "could not resolve host"]):
-                    self.ui.log_warning(f"[{store_label}] Geçici DNS/bağlantı yoğunluğu nedeniyle atlandı: {category_name or url}")
                 else:
-                    self.ui.log_error(f"[{store_label}] Ürün sayfası taranırken hata oluştu ({url}): {e}")
+                    self.circuit_breaker.record_failure(url, "Product parse error (no product returned)", latency_ms=http_latency_ms, is_parser_error=True)
+            except Exception as e:
+                self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+                probe_resolved = True
+                stats["errors"] += 1
+                domain_cycle_stats[domain]["targets_executed"] += 1
+                domain_cycle_stats[domain]["errors"] += 1
+                err_str = str(e).lower()
+                is_429 = ("429" in err_str or "rate limit" in err_str or getattr(e, "status_code", None) == 429)
+                if is_429:
+                    domain_cycle_stats[domain]["had_429"] = True
+                if hasattr(self, "adaptive_scheduler"):
+                    self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=False, is_429=is_429)
+                if any(k in err_str for k in ["bakim", "403", "503", "koruma", "cloudflare"]):
+                    self.ui.log_warning(f"[{store_label}] Urun sayfasi gecici koruma/503 modunda oldugu icin atlandi: {category_name or url}")
+                elif any(k in err_str for k in ["nameresolutionerror", "getaddrinfo", "11002", "failed to resolve", "could not resolve host"]):
+                    self.ui.log_warning(f"[{store_label}] Gecici DNS/baglanti yogunlugu nedeniyle atlandi: {category_name or url}")
+                else:
+                    self.ui.log_error(f"[{store_label}] Urun sayfasi taranirken hata olustu ({url}): {e}")
             finally:
+                if is_probe and not probe_resolved:
+                    self.circuit_breaker.release_probe(url)
+                    probe_resolved = True
                 completed_targets += 1
                 self.ui.update_progress(
                     store=store_label,
-                    target_name=f"Özel: {category_name or 'Ürün'}",
+                    target_name=f"Ozel: {category_name or 'Urun'}",
                     current=completed_targets,
                     total=total_targets,
                     product_count=cached_product_count + stats.get("new_products", 0),
                 )
 
-        tasks = [
-            asyncio.create_task(_scrape_category(c))
-            for c in interleaved_categories
-        ] + [
-            asyncio.create_task(_scrape_product(p))
-            for p in interleaved_products
-        ]
+        t_tasks_start = time.perf_counter()
+        t_cat_start = time.perf_counter()
+        category_tasks = [asyncio.create_task(_scrape_category(c)) for c in interleaved_categories]
+        t_prod_start = time.perf_counter()
+        product_tasks = [asyncio.create_task(_scrape_product(p)) for p in interleaved_products]
+        all_tasks = category_tasks + product_tasks
 
         try:
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+            if all_tasks:
+                batch_flush_threshold = 20
+                for fut in asyncio.as_completed(all_tasks):
+                    t_proc_start = time.perf_counter()
+                    try:
+                        await fut
+                    except Exception as e:
+                        logger.debug(f"Görev istisnası: {e}")
+                    proc_latency_ms = (time.perf_counter() - t_proc_start) * 1000.0
+                    if hasattr(self, "concurrency_tracker"):
+                        self.concurrency_tracker.record_processing_latency(proc_latency_ms)
+
+                    # Progressive batch update of unchanged URLs
+                    if hasattr(self, "_unchanged_urls") and len(self._unchanged_urls) >= batch_flush_threshold:
+                        flush_batch = list(self._unchanged_urls)
+                        self._unchanged_urls.clear()
+                        try:
+                            await loop.run_in_executor(executor, self.db.batch_update_last_checked, flush_batch)
+                        except Exception as e:
+                            logger.debug(f"Aşamalı son kontrol güncelleme hatası: {e}")
+
+            # Final flush of any remaining unchanged URLs
             if hasattr(self, "_unchanged_urls") and self._unchanged_urls:
-                try:
-                    await loop.run_in_executor(executor, self.db.batch_update_last_checked, list(self._unchanged_urls))
-                except Exception as e:
-                    logger.debug(f"Toplu son kontrol güncelleme hatası: {e}")
+                flush_batch = list(self._unchanged_urls)
                 self._unchanged_urls.clear()
+                try:
+                    await loop.run_in_executor(executor, self.db.batch_update_last_checked, flush_batch)
+                except Exception as e:
+                    logger.debug(f"Son kontrol güncelleme hatası: {e}")
         finally:
             for d_sess in list(domain_sessions.values()):
                 if d_sess is not None and hasattr(d_sess, "close"):
@@ -1842,6 +2683,29 @@ class PriceTrackerEngine:
                     except Exception:
                         pass
             domain_sessions.clear()
+
+        # Post-cycle adaptive scheduler and backoff evaluation
+        if hasattr(self, "adaptive_scheduler"):
+            for d, d_info in domain_cycle_stats.items():
+                targets_ran = d_info["targets_executed"]
+                had_err = d_info["errors"] > 0
+                had_429 = d_info["had_429"]
+                self.adaptive_scheduler.mark_domain_cycle_completed(
+                    domain=d,
+                    cycle_had_errors=had_err,
+                    cycle_had_429=had_429,
+                    targets_executed=targets_ran,
+                )
+                if targets_ran > 0 and not had_err and not had_429:
+                    self.circuit_breaker.reset_consecutive_429(d)
+
+        cycle_duration = time.time() - cycle_start
+        if hasattr(self, "concurrency_tracker"):
+            self.concurrency_tracker.record_cycle_timings(
+                cycle_duration_sec=cycle_duration,
+                category_duration_sec=(time.perf_counter() - t_cat_start) if category_tasks else 0.0,
+                product_duration_sec=(time.perf_counter() - t_prod_start) if product_tasks else 0.0,
+            )
 
         self.ui.clear_progress()
 
@@ -1901,11 +2765,15 @@ class PriceTrackerEngine:
         """
         Returns VIP sniper targets that should be scanned during the fast-lane interval:
         - Products with 'vip': True or 'priority': True in config.
-        - Specific high-priority hardware items (e.g. 9800x3d, 7800x3d, 5090).
+        - Specific high-priority hardware items (e.g. 9800x3d, 7800x3d, 5090, wooting, tenz).
         - Direct user-configured target sniping URLs.
         """
         vip_targets = []
         seen_urls = set()
+        p_kws = [k.lower() for k in getattr(self, "priority_keywords", [])]
+        t_kws = [t.get("keyword", "").lower() for t in getattr(self, "target_alerts", []) if t.get("keyword")]
+        all_vip_kws = set(p_kws + t_kws + ["9800x3d", "7800x3d", "rtx-5090", "rtx5090", "5080", "wooting", "tenz"])
+
         for p in self.products:
             p_dict = p if isinstance(p, dict) else {"url": str(p)}
             url = p_dict.get("url", "")
@@ -1913,7 +2781,7 @@ class PriceTrackerEngine:
                 continue
             is_vip = bool(p_dict.get("vip", False)) or bool(p_dict.get("priority", False))
             u_lower = url.lower()
-            if is_vip or any(kw in u_lower for kw in ["9800x3d", "7800x3d", "rtx-5090", "rtx5090", "5080"]):
+            if is_vip or any(kw in u_lower for kw in all_vip_kws):
                 vip_targets.append(p_dict)
                 seen_urls.add(url)
         return vip_targets
@@ -1921,18 +2789,20 @@ class PriceTrackerEngine:
     async def run_vip_fastlane_async(self) -> Dict[str, Any]:
         """
         VIP Priority Fast-Lane:
-        Instantly scrapes VIP sniper targets (e.g. 9800X3D, 7800X3D) concurrently using
-        non-blocking AsyncSession directly on the asyncio loop during countdown pauses.
-        Executes typically in ~1.0 - 2.5 seconds without waiting for the full cycle.
+        Instantly scrapes VIP sniper targets concurrently using shared domain semaphores
+        and URL-level flight guards without colliding with main category crawl tasks.
         """
         targets = self.get_vip_targets()
         if not targets:
-            return {"scanned": 0, "drops": 0, "errors": 0}
+            return {"scanned": 0, "drops": 0, "errors": 0, "cb_skipped": 0, "url_skipped": 0, "successful": 0}
 
         stats: Dict[str, Any] = {
             "scanned": 0,
             "drops": 0,
             "errors": 0,
+            "cb_skipped": 0,
+            "url_skipped": 0,
+            "successful": 0,
         }
 
         t0 = time.time()
@@ -1949,7 +2819,7 @@ class PriceTrackerEngine:
             if not have_curl_async or AsyncSession is None:
                 return None
             try:
-                d = urlparse(u).netloc.lower() or "other"
+                d = DomainCircuitBreaker.canonical_domain(u)
             except Exception:
                 d = "other"
             if d not in domain_sessions:
@@ -1967,29 +2837,116 @@ class PriceTrackerEngine:
             cat = prod_item.get("category", "VIP")
             if not url:
                 return
-            sess = _get_session(url)
-            active_scraper = self.get_scraper_for_url(url)
+
+            # 1. Circuit Breaker Check
+            allowed, reason, is_probe = self.circuit_breaker.can_request(url)
+            if not allowed:
+                logger.debug(f"[VIP Hizli Serit] Devre kesici aktif ({reason}), VIP hedef atlandi: {url}")
+                stats["cb_skipped"] += 1
+                return
+
+            probe_resolved = False
+            http_latency_ms = 0.0
+            sem_wait_ms = 0.0
             try:
-                html = await active_scraper.fetch_html_async(url, session=sess)
-                if not html:
-                    return
-                prod = active_scraper.parse_product_page(html, url=url)
-                if prod:
-                    stats["scanned"] += 1
-                    cycle_stats = {"price_drops": 0, "new_products": 0, "restocks": 0, "scanned_products": 0}
-                    # Allow price re-evaluation for VIP targets during fastlane
-                    self._cycle_seen_prices.pop(prod.url, None)
-                    self._process_product(
-                        prod,
-                        category=cat,
-                        stats=cycle_stats,
-                        notify_restock=True,
-                        is_detail_page=True,
-                    )
-                    stats["drops"] += cycle_stats["price_drops"]
+                # Check for ultra-fresh cache (< 10s) vs intentional sniper bypass
+                if hasattr(self, "detail_cache"):
+                    cached_entry = self.detail_cache.peek(url)
+                    if cached_entry is not None and (self.detail_cache._now() - cached_entry.cached_at) < 10.0 and cached_entry.parsed_product:
+                        if is_probe and not probe_resolved:
+                            self.circuit_breaker.release_probe(url)
+                            probe_resolved = True
+                        self.detail_cache.get(url)
+                        self.detail_cache.record_skipped_fetch()
+                        stats["scanned"] += 1
+                        stats["successful"] += 1
+                        cycle_stats = {"price_drops": 0, "new_products": 0, "restocks": 0, "scanned_products": 0}
+                        self._cycle_seen_prices.pop(cached_entry.parsed_product.url, None)
+                        await asyncio.to_thread(
+                            self._process_product,
+                            cached_entry.parsed_product,
+                            category=cat,
+                            stats=cycle_stats,
+                            notify_restock=True,
+                            is_detail_page=True,
+                        )
+                        stats["drops"] += cycle_stats["price_drops"]
+                        return
+                    else:
+                        self.detail_cache.record_vip_bypass()
+
+                # 2. In-flight URL guard (avoid simultaneous redundant fetches)
+                with self.url_flight_guard(url) as acquired:
+                    if not acquired:
+                        logger.debug(f"[VIP Hizli Serit] URL aktif olarak baska gorevce cekiliyor, atlandi: {url}")
+                        if is_probe and not probe_resolved:
+                            self.circuit_breaker.release_probe(url)
+                            probe_resolved = True
+                        stats["url_skipped"] += 1
+                        return
+
+                    sess = _get_session(url)
+                    active_scraper = self.get_scraper_for_url(url)
+                    domain = DomainCircuitBreaker.canonical_domain(url)
+                    sem = self.get_domain_semaphore(domain)
+                    t_sem_start = time.perf_counter()
+                    try:
+                        async with self.global_limiter.acquire_context(priority=0):
+                            async with sem.acquire_context(priority=0):
+                                sem_wait_ms = (time.perf_counter() - t_sem_start) * 1000.0
+                                t_http_start = time.perf_counter()
+                                try:
+                                    html = await active_scraper.fetch_html_async(url, session=sess)
+                                    http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                                except Exception:
+                                    http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                                    raise
+                    except Exception as sem_err:
+                        # Limiter acquire or async fetch failed
+                        if is_probe and not probe_resolved:
+                            self._record_circuit_breaker_error(url, sem_err, latency_ms=http_latency_ms)
+                            probe_resolved = True
+                        raise
+
+                    if not html:
+                        self.circuit_breaker.record_failure(url, "Empty VIP HTML", latency_ms=http_latency_ms)
+                        probe_resolved = True
+                        stats["errors"] += 1
+                        return
+
+                    self.circuit_breaker.record_success(url, latency_ms=http_latency_ms)
+                    probe_resolved = True
+
+                    prod = active_scraper.parse_product_page(html, url=url)
+                    if prod:
+                        if hasattr(self, "detail_cache") and getattr(prod, "effective_price", 0) > 0:
+                            self.detail_cache.put(url, prod, store=domain)
+                        stats["scanned"] += 1
+                        stats["successful"] += 1
+                        cycle_stats = {"price_drops": 0, "new_products": 0, "restocks": 0, "scanned_products": 0}
+                        # Allow price re-evaluation for VIP targets during fastlane
+                        self._cycle_seen_prices.pop(prod.url, None)
+                        await asyncio.to_thread(
+                            self._process_product,
+                            prod,
+                            category=cat,
+                            stats=cycle_stats,
+                            notify_restock=True,
+                            is_detail_page=True,
+                        )
+                        stats["drops"] += cycle_stats["price_drops"]
+                    else:
+                        self.circuit_breaker.record_failure(url, "VIP parse error", latency_ms=http_latency_ms, is_parser_error=True)
             except Exception as e:
+                if is_probe and not probe_resolved:
+                    self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+                    probe_resolved = True
                 stats["errors"] += 1
-                logger.debug(f"[VIP Hızlı Şerit] Hata ({url}): {e}")
+                logger.debug(f"[VIP Hizli Serit] Hata ({url}): {e}")
+            finally:
+                if is_probe and not probe_resolved:
+                    self.circuit_breaker.release_probe(url)
+                    probe_resolved = True
 
         try:
             tasks = [asyncio.create_task(_check_target(t)) for t in targets]
@@ -2005,6 +2962,7 @@ class PriceTrackerEngine:
             domain_sessions.clear()
 
         elapsed = time.time() - t0
+        stats["duration_seconds"] = elapsed
         if stats["scanned"] > 0:
             logger.info(
                 f"⚡ [VIP Hızlı Şerit] {stats['scanned']} kritik hedef kontrol edildi "
@@ -2012,12 +2970,182 @@ class PriceTrackerEngine:
             )
         return stats
 
+    async def run_vip_fastlane_loop(
+        self,
+        stop_event: asyncio.Event,
+        target_interval: float = 20.0,
+    ) -> None:
+        """
+        Independent, decoupled background loop for VIP sniper targets.
+        Executes periodically (~20s target interval) regardless of main category crawl state.
+        Ensures rapid detection (<20s) of price drops and restocks on high-priority hardware.
+        """
+        logger.info(f"⚡ [VIP Fastlane Loop] Bağımsız arka plan döngüsü başlatıldı (Hedef: {target_interval}s)")
+        with self._vip_lock:
+            self._vip_metrics["is_running"] = True
+            self._vip_metrics["target_interval_sec"] = target_interval
+
+        last_cycle_time = time.time()
+        try:
+            while not stop_event.is_set():
+                cycle_start = time.time()
+                realized_interval = round(cycle_start - last_cycle_time, 2)
+                last_cycle_time = cycle_start
+
+                try:
+                    stats = await self.run_vip_fastlane_async()
+                    now = time.time()
+                    duration = round(now - cycle_start, 2)
+                    with self._vip_lock:
+                        self._vip_metrics["last_cycle_start_at"] = datetime.fromtimestamp(cycle_start).isoformat()
+                        self._vip_metrics["last_cycle_end_at"] = datetime.fromtimestamp(now).isoformat()
+                        self._vip_metrics["last_duration_sec"] = duration
+                        self._vip_metrics["last_interval_sec"] = realized_interval
+                        self._vip_metrics["total_cycles"] += 1
+                        self._vip_metrics["scanned_products"] += stats.get("scanned", 0)
+                        self._vip_metrics["successful_checks"] += stats.get("successful", stats.get("scanned", 0))
+                        self._vip_metrics["failed_checks"] += stats.get("errors", 0)
+                        self._vip_metrics["circuit_breaker_skipped"] += stats.get("cb_skipped", 0)
+                        self._vip_metrics["url_lock_skipped"] += stats.get("url_skipped", 0)
+                        self._vip_metrics["last_drops_found"] = stats.get("drops", 0)
+                        if stats.get("errors", 0) == 0:
+                            self._vip_metrics["last_success_at"] = datetime.fromtimestamp(now).isoformat()
+                except asyncio.CancelledError:
+                    break
+                except Exception as e:
+                    logger.error(f"[VIP Fastlane Loop] Beklenmeyen döngü hatası: {e}", exc_info=True)
+                    with self._vip_lock:
+                        self._vip_metrics["failed_checks"] += 1
+
+                elapsed = time.time() - cycle_start
+                sleep_time = max(0.01, target_interval - elapsed)
+
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=sleep_time)
+                    break
+                except asyncio.TimeoutError:
+                    pass
+                except asyncio.CancelledError:
+                    break
+        finally:
+            with self._vip_lock:
+                self._vip_metrics["is_running"] = False
+            logger.info("⚡ [VIP Fastlane Loop] Arka plan döngüsü güvenle durduruldu.")
+
+    def start_vip_fastlane(self, stop_event: asyncio.Event, target_interval: float = 20.0) -> Optional[asyncio.Task]:
+        """Starts the VIP fastlane background loop if not already running. Guarded against duplicate creation."""
+        with self._vip_lock:
+            if self._vip_fastlane_task is not None and not self._vip_fastlane_task.done():
+                logger.warning("VIP Fastlane görevi zaten çalışıyor, ikinci bir görev başlatılmadı.")
+                return self._vip_fastlane_task
+            self._vip_metrics["is_running"] = True
+            self._vip_metrics["target_interval_sec"] = target_interval
+            self._vip_fastlane_task = asyncio.create_task(self.run_vip_fastlane_loop(stop_event, target_interval=target_interval))
+            return self._vip_fastlane_task
+
+    def stop_vip_fastlane(self) -> None:
+        """Cancels the VIP fastlane background loop."""
+        with self._vip_lock:
+            if self._vip_fastlane_task is not None and not self._vip_fastlane_task.done():
+                self._vip_fastlane_task.cancel()
+            self._vip_metrics["is_running"] = False
+
+    async def _scrape_product_async(self, prod_item: Any, stats: Optional[Dict[str, Any]] = None) -> None:
+        """
+        Scrapes a single product URL asynchronously with ProductDetailCache,
+        Circuit Breaker, domain concurrency, and Anti-Phantom processing.
+        """
+        if stats is None:
+            stats = {"scanned_products": 0, "price_drops": 0, "new_products": 0, "restocks": 0, "errors": 0}
+        url = prod_item.get("url") if isinstance(prod_item, dict) else str(prod_item)
+        category_name = prod_item.get("category", "") if isinstance(prod_item, dict) else ""
+        notify_restock = bool(prod_item.get("notify_restock", False)) if isinstance(prod_item, dict) else False
+        if not url:
+            return
+
+        url_lower = url.lower()
+        if any(p in url_lower for p in ["/s?", "sayfa=", "?filtreler=", "-fiyatlari/"]) or url_lower.endswith("/s"):
+            return
+
+        domain = DomainCircuitBreaker.canonical_domain(url)
+        sem = self.get_domain_semaphore(domain)
+        store_label = self.get_store_label(url)
+
+        if hasattr(self, "detail_cache"):
+            cached_entry = self.detail_cache.get(url)
+            if cached_entry is not None and cached_entry.parsed_product:
+                self.detail_cache.record_skipped_fetch()
+                await asyncio.to_thread(
+                    self._process_product,
+                    cached_entry.parsed_product,
+                    category=category_name,
+                    stats=stats,
+                    notify_restock=notify_restock,
+                    is_detail_page=True,
+                )
+                return
+
+        allowed, reason, is_probe = self.circuit_breaker.can_request(url)
+        if not allowed:
+            return
+
+        probe_resolved = False
+        http_latency_ms = 0.0
+        sem_wait_ms = 0.0
+        try:
+            active_scraper = self.get_scraper_for_url(url)
+            t_sem_start = time.perf_counter()
+            async with self.global_limiter.acquire_context(priority=1):
+                async with sem.acquire_context(priority=1):
+                    sem_wait_ms = (time.perf_counter() - t_sem_start) * 1000.0
+                    t_http_start = time.perf_counter()
+                    try:
+                        html = await active_scraper.fetch_html_async(url)
+                        http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                    except Exception:
+                        http_latency_ms = (time.perf_counter() - t_http_start) * 1000.0
+                        raise
+
+            if not html:
+                self.circuit_breaker.record_failure(url, "Empty product HTML", latency_ms=http_latency_ms)
+                probe_resolved = True
+                return
+
+            self.circuit_breaker.record_success(url, latency_ms=http_latency_ms)
+            probe_resolved = True
+
+            prod = active_scraper.parse_product_page(html, url=url) if html else None
+            if prod:
+                if hasattr(self, "detail_cache") and getattr(prod, "effective_price", 0) > 0:
+                    self.detail_cache.put(url, prod, store=store_label)
+                await asyncio.to_thread(
+                    self._process_product,
+                    prod,
+                    category=category_name,
+                    stats=stats,
+                    notify_restock=notify_restock,
+                    is_detail_page=True,
+                )
+            else:
+                self.circuit_breaker.record_failure(url, "Product parse error (no product returned)", latency_ms=http_latency_ms, is_parser_error=True)
+        except Exception as e:
+            self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+            probe_resolved = True
+            stats["errors"] = stats.get("errors", 0) + 1
+        finally:
+            if is_probe and not probe_resolved:
+                self.circuit_breaker.release_probe(url)
+                probe_resolved = True
+
     async def _run_forever_async(self, max_cycles: Optional[int] = None) -> None:
         """Runs async polling loop alongside real-time Telegram listener."""
         stop_event = asyncio.Event()
         tg_task = None
         if self.notifier.is_configured():
             tg_task = asyncio.create_task(self.telegram_bot.run_listener_async(stop_event))
+
+        # Start decoupled VIP Fastlane background task
+        vip_task = self.start_vip_fastlane(stop_event)
 
         loop = asyncio.get_running_loop()
         try:
@@ -2095,16 +3223,32 @@ class PriceTrackerEngine:
                 self.ui.clear_progress()
         finally:
             stop_event.set()
-            if hasattr(self, "executor") and self.executor:
+            if hasattr(self, "_vip_fastlane_task") and self._vip_fastlane_task and not self._vip_fastlane_task.done():
+                self._vip_fastlane_task.cancel()
                 try:
-                    self.executor.shutdown(wait=False)
-                except Exception:
+                    await self._vip_fastlane_task
+                except (asyncio.CancelledError, Exception):
                     pass
             if tg_task:
                 tg_task.cancel()
                 try:
                     await tg_task
                 except (asyncio.CancelledError, Exception):
+                    pass
+            try:
+                self.stop_dashboard()
+            except Exception:
+                pass
+            try:
+                self.close_limiters()
+            except Exception:
+                pass
+            if hasattr(self, "executor") and self.executor:
+                try:
+                    self.executor.shutdown(wait=False, cancel_futures=True)
+                except TypeError:
+                    self.executor.shutdown(wait=False)
+                except Exception:
                     pass
 
     def run_forever(self, max_cycles: Optional[int] = None, use_async: bool = False) -> None:
@@ -2140,6 +3284,8 @@ class PriceTrackerEngine:
             except KeyboardInterrupt:
                 self.ui.clear_progress()
                 logger.info("Kullanıcı tarafından durduruldu (Ctrl+C). Fiyat Alarm Botu kapatılıyor.")
+            finally:
+                self.close()
             return
 
         cycle_count = 0
@@ -2189,6 +3335,8 @@ class PriceTrackerEngine:
         except KeyboardInterrupt:
             self.ui.clear_progress()
             logger.info("Kullanıcı tarafından durduruldu (Ctrl+C). Fiyat Alarm Botu kapatılıyor.")
+        finally:
+            self.close()
 
 
 class TerminalProgressHandler(logging.StreamHandler):
@@ -2275,26 +3423,132 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
     return parser.parse_args(args)
 
 
-def disable_windows_quick_edit() -> None:
-    """Disables QuickEdit Mode in Windows CMD to prevent accidental mouse clicks from freezing execution."""
+def disable_windows_quick_edit() -> bool:
+    """
+    Disables QuickEdit Mode in Windows Console to prevent accidental mouse clicks
+    or text selection from freezing the execution of the main AsyncIO event loop.
+
+    Uses GetStdHandle(STD_INPUT_HANDLE) with automatic fallback to the direct
+    physical console input buffer ('CONIN$') if stdin is redirected or wrapped.
+
+    Returns:
+        bool: True if QuickEdit was successfully disabled or was already disabled;
+              False if the console is unavailable, an error occurred, or on non-Windows.
+    """
     if sys.platform != "win32":
-        return
+        return False
+
     try:
         import ctypes
+        from ctypes import wintypes
+
         kernel32 = ctypes.windll.kernel32
-        h_stdin = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
-        mode = ctypes.c_ulong()
-        if kernel32.GetConsoleMode(h_stdin, ctypes.byref(mode)):
-            new_mode = (mode.value & ~0x0040) | 0x0080
-            kernel32.SetConsoleMode(h_stdin, new_mode)
-    except Exception:
-        pass
+
+        # Explicitly configure function prototypes for 64-bit safety & preventing handle truncation
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetConsoleMode.restype = wintypes.BOOL
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        STD_INPUT_HANDLE = wintypes.DWORD(0xFFFFFFF6)  # -10
+        INVALID_HANDLE = wintypes.HANDLE(-1).value
+        ENABLE_QUICK_EDIT = 0x0040
+        ENABLE_EXTENDED_FLAGS = 0x0080
+
+        mode = wintypes.DWORD()
+        handle_to_use = None
+        needs_close = False
+
+        # 1. Primary attempt: standard input handle
+        h_stdin = kernel32.GetStdHandle(STD_INPUT_HANDLE)
+        if h_stdin and h_stdin != INVALID_HANDLE and kernel32.GetConsoleMode(h_stdin, ctypes.byref(mode)):
+            handle_to_use = h_stdin
+            needs_close = False
+        else:
+            # 2. Fallback attempt: Open physical console input buffer directly ('CONIN$')
+            GENERIC_READ = 0x80000000
+            GENERIC_WRITE = 0x40000000
+            FILE_SHARE_READ = 0x00000001
+            FILE_SHARE_WRITE = 0x00000002
+            OPEN_EXISTING = 3
+
+            h_conin = kernel32.CreateFileW(
+                "CONIN$",
+                wintypes.DWORD(GENERIC_READ | GENERIC_WRITE),
+                wintypes.DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE),
+                None,
+                wintypes.DWORD(OPEN_EXISTING),
+                wintypes.DWORD(0),
+                None,
+            )
+            if h_conin and h_conin != INVALID_HANDLE:
+                if kernel32.GetConsoleMode(h_conin, ctypes.byref(mode)):
+                    handle_to_use = h_conin
+                    needs_close = True
+                else:
+                    kernel32.CloseHandle(h_conin)
+
+        if not handle_to_use:
+            logger.debug("Windows Console girişi bulunamadı (stdin yönlendirilmiş veya konsol yok). QuickEdit değiştirilmedi.")
+            return False
+
+        try:
+            # Check if QuickEdit is already disabled
+            if not (mode.value & ENABLE_QUICK_EDIT):
+                logger.info("Windows Console QuickEdit modu zaten devre dışı (mode: 0x%04X).", mode.value)
+                return True
+
+            new_mode = (mode.value & ~ENABLE_QUICK_EDIT) | ENABLE_EXTENDED_FLAGS
+            if not kernel32.SetConsoleMode(handle_to_use, wintypes.DWORD(new_mode)):
+                err = ctypes.GetLastError()
+                logger.warning("Windows Console SetConsoleMode başarısız oldu (hata kodu: %d).", err)
+                return False
+
+            # Verify with a follow-up GetConsoleMode
+            mode_verify = wintypes.DWORD()
+            if kernel32.GetConsoleMode(handle_to_use, ctypes.byref(mode_verify)):
+                if mode_verify.value & ENABLE_QUICK_EDIT:
+                    logger.warning(
+                        "Windows Console QuickEdit devre dışı bırakılamadı (doğrulama başarısız, mode: 0x%04X).",
+                        mode_verify.value,
+                    )
+                    return False
+                logger.info(
+                    "Windows Console QuickEdit modu başarıyla devre dışı bırakıldı (0x%04X -> 0x%04X).",
+                    mode.value,
+                    mode_verify.value,
+                )
+                return True
+
+            logger.info("Windows Console QuickEdit modu devre dışı bırakıldı (SetConsoleMode başarılı).")
+            return True
+        finally:
+            if needs_close and handle_to_use and handle_to_use != INVALID_HANDLE:
+                kernel32.CloseHandle(handle_to_use)
+
+    except Exception as e:
+        logger.debug(f"QuickEdit modu yapılandırılırken beklenmeyen hata: {e}")
+        return False
 
 
 def main() -> None:
     """CLI entrypoint for running the Fiyat Alarm Botu."""
-    disable_windows_quick_edit()
     setup_colored_logging(level=logging.INFO)
+    disable_windows_quick_edit()
 
     args = parse_args(sys.argv[1:])
 
@@ -2325,26 +3579,32 @@ def main() -> None:
     if args.single_run:
         logger.info(f"Tek seferlik tarama modu (--single-run) devrede ({'Sıralı' if args.sync else 'AsyncIO Turbo'}).")
         t0 = time.time()
-        if args.sync:
-            stats = engine.run_cycle()
-        else:
-            if sys.platform == "win32":
-                try:
-                    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-                except Exception:
-                    pass
-            stats = asyncio.run(engine.run_cycle_async())
-        elapsed = stats.get("duration_seconds", time.time() - t0)
-        engine.ui.log_cycle_summary(
-            cycle_num=1,
-            elapsed=elapsed,
-            products=stats['scanned_products'],
-            drops=stats['price_drops'],
-            errors=stats['errors'],
-        )
-        logger.info(f"Tek seferlik tarama başarıyla tamamlandı (Süre: {elapsed:.1f} sn): {stats}")
+        try:
+            if args.sync:
+                stats = engine.run_cycle()
+            else:
+                if sys.platform == "win32":
+                    try:
+                        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+                    except Exception:
+                        pass
+                stats = asyncio.run(engine.run_cycle_async())
+            elapsed = stats.get("duration_seconds", time.time() - t0)
+            engine.ui.log_cycle_summary(
+                cycle_num=1,
+                elapsed=elapsed,
+                products=stats['scanned_products'],
+                drops=stats['price_drops'],
+                errors=stats['errors'],
+            )
+            logger.info(f"Tek seferlik tarama başarıyla tamamlandı (Süre: {elapsed:.1f} sn): {stats}")
+        finally:
+            engine.close()
     else:
-        engine.run_forever(use_async=not args.sync)
+        try:
+            engine.run_forever(use_async=not args.sync)
+        finally:
+            engine.close()
 
 
 if __name__ == "__main__":

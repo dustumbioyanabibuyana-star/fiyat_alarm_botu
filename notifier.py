@@ -5,10 +5,16 @@ record lowest prices, new product discoveries, and restock alerts.
 """
 
 import html
+import json
 import logging
 import time
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 import requests
+
+try:
+    from fiyat_alarm_botu.comparison_links import generate_comparison_links
+except (ImportError, ValueError):
+    from comparison_links import generate_comparison_links
 
 logger = logging.getLogger(__name__)
 
@@ -89,11 +95,17 @@ class TelegramNotifier:
             if "amazon" in se_lower:
                 return "\n🏪 <b>Satıcı:</b> Amazon (Resmi Satıcı) ✅"
             return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+        if "trendyol" in st_lower:
+            if "trendyol" in se_lower:
+                return "\n🏪 <b>Satıcı:</b> Trendyol (Resmi Satıcı) ✅"
+            return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
         return f"\n🏪 <b>Satıcı:</b> {html.escape(seller)}"
 
     def _extract_product_info(self, product: Any) -> Dict[str, Any]:
         """Extracts and normalizes product attributes from a dict or dataclass object."""
         if isinstance(product, dict):
+            product_id = product.get("id")
+            hardware_spec = product.get("hardware_spec")
             title = product.get("title", "")
             url = product.get("url", "")
             store = product.get("store", "Vatan Bilgisayar")
@@ -103,7 +115,10 @@ class TelegramNotifier:
             seller = product.get("seller")
             coupon_discount = product.get("coupon_discount")
             coupon_description = product.get("coupon_description")
+            installment_text = product.get("installment_text")
         else:
+            product_id = getattr(product, "id", None)
+            hardware_spec = getattr(product, "hardware_spec", None)
             title = getattr(product, "title", "")
             url = getattr(product, "url", "")
             store = getattr(product, "store", "Vatan Bilgisayar")
@@ -113,8 +128,11 @@ class TelegramNotifier:
             seller = getattr(product, "seller", None)
             coupon_discount = getattr(product, "coupon_discount", None)
             coupon_description = getattr(product, "coupon_description", None)
+            installment_text = getattr(product, "installment_text", None)
 
         return {
+            "id": product_id,
+            "hardware_spec": hardware_spec,
             "title": str(title),
             "url": str(url),
             "store": str(store) if store else "Vatan Bilgisayar",
@@ -124,6 +142,7 @@ class TelegramNotifier:
             "seller": str(seller).strip() if seller else "",
             "coupon_discount": float(coupon_discount) if coupon_discount else 0.0,
             "coupon_description": str(coupon_description).strip() if coupon_description else "",
+            "installment_text": str(installment_text) if installment_text else None,
         }
 
     def send_message(
@@ -326,27 +345,25 @@ class TelegramNotifier:
                 f"\n🎟️ <b>KUPON:</b> -{self.format_price(c_val)} ({html.escape(c_desc)})"
             )
 
+        # Wooting 80HE and installment logic
+        inst_text = info.get("installment_text")
+        if inst_text:
+            price_section += f"\n💳 <b>Taksit:</b> {inst_text}"
+        elif "wooting" in info["title"].lower():
+            st_lower = store.lower()
+            if "n11" in st_lower:
+                price_section += f"\n💳 <b>Taksit:</b> Peşin Fiyatına 3 Taksit ({self.format_price(new_price / 3.0)} / ay)"
+            elif "gaming.gen" in st_lower or "laptop.com" in st_lower:
+                price_section += "\n💳 <b>Taksit:</b> Vade farksız taksit yok"
+            elif "trendyol" in st_lower or "hepsiburada" in st_lower:
+                price_section += f"\n💳 <b>Taksit:</b> Peşin Fiyatına 3-6 Taksit ({self.format_price(new_price / 3.0)} / ay)"
+            elif "amazon" in st_lower:
+                price_section += "\n💳 <b>Taksit:</b> Peşin Fiyatına 3-6 Taksit (Prime / Anlaşmalı Kartlar)"
+
         header_prefix = ("\n".join(header_lines) + "\n\n") if header_lines else ""
         product_line = f'📦 <b>(%{discount_pct:.1f})</b> <a href="{url}"><b>{title_escaped}</b></a>'
 
-        seller = info.get("seller") or ""
-        seller_line = ""
-        if seller:
-            st_lower = store.lower()
-            se_lower = seller.lower()
-            if "hepsiburada" in st_lower:
-                if se_lower == "hepsiburada":
-                    seller_line = "\n🏪 <b>Satıcı:</b> Hepsiburada (Resmi Satıcı) ✅"
-                else:
-                    seller_line = f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
-            elif "amazon" in st_lower:
-                if "amazon" in se_lower:
-                    seller_line = "\n🏪 <b>Satıcı:</b> Amazon (Resmi Satıcı) ✅"
-                else:
-                    seller_line = f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
-            else:
-                seller_line = f"\n🏪 <b>Satıcı:</b> {html.escape(seller)}"
-
+        seller_line = self._format_seller_badge(store, info.get("seller") or "")
         store_line = f"🏪 <b>{store}</b>{category_str}{badge_str}{seller_line}"
 
         message = (
@@ -387,6 +404,7 @@ class TelegramNotifier:
         is_glitch: bool = False,
         is_all_time_low: bool = False,
         cross_store_matches: Optional[List[Dict[str, Any]]] = None,
+        hardware_spec: Optional[Union[Dict[str, Any], str]] = None,
     ) -> bool:
         """
         Constructs and sends a rich tiered price drop notification.
@@ -419,18 +437,16 @@ class TelegramNotifier:
         button_text = "🛒 Ürüne Git"
 
         product_id = info.get("id") or (product.get("id") if isinstance(product, dict) else getattr(product, "id", None))
-        if product_id:
-            reply_markup = self.create_deal_keyboard(
-                product_url=info["url"],
-                product_id=product_id,
-                button_text=button_text,
-            )
-        else:
-            reply_markup = {
-                "inline_keyboard": [
-                    [{"text": button_text, "url": info["url"]}]
-                ]
-            }
+        spec = hardware_spec or info.get("hardware_spec") or (product.get("hardware_spec") if isinstance(product, dict) else getattr(product, "hardware_spec", None))
+
+        reply_markup = self.create_deal_keyboard(
+            product_url=info["url"],
+            product_id=product_id,
+            button_text=button_text,
+            title=info["title"],
+            category=info.get("category", ""),
+            hardware_spec=spec,
+        )
         sent = self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
         if chart_bytes and self.is_configured():
             try:
@@ -530,8 +546,18 @@ class TelegramNotifier:
         product_url: str,
         product_id: Optional[int] = None,
         button_text: str = "🛒 Ürüne Git",
+        title: Optional[str] = None,
+        category: str = "",
+        hardware_spec: Optional[Union[Dict[str, Any], str]] = None,
     ) -> Dict[str, Any]:
-        """Constructs an interactive Telegram inline keyboard for deal notifications."""
+        """
+        Constructs an interactive Telegram inline keyboard for deal and drift notifications.
+
+        Row layout:
+        - Row 1: Mute & Chart (if product_id is present)
+        - Middle Rows: Akakçe & Cimri search links, Dedicated GPU Akakçe button (if title/GPU present)
+        - Final Row (En Altta): Store link (button_text, url=product_url)
+        """
         keyboard = []
         if product_id is not None:
             # Row 1: Mute and Chart
@@ -539,16 +565,113 @@ class TelegramNotifier:
                 {"text": "🔕 Bu Ürünü Sustur", "callback_data": f"mute:{product_id}"},
                 {"text": "📊 Fiyat Grafiği", "callback_data": f"chart:{product_id}"},
             ])
-            # Row 2: Store link (Ürünü İncele / Satın Al)
-            keyboard.append([
-                {"text": button_text, "url": product_url}
-            ])
-        else:
-            keyboard.append([
-                {"text": button_text, "url": product_url}
-            ])
+
+        # Comparison links if title is provided
+        if title:
+            links = generate_comparison_links(
+                title=title,
+                category=category or "",
+                hardware_spec=hardware_spec,
+            )
+            comp_row = []
+            if "akakce" in links and links["akakce"]:
+                comp_row.append({"text": "🔍 Akakçe", "url": links["akakce"]})
+            if "cimri" in links and links["cimri"]:
+                comp_row.append({"text": "⚖️ Cimri", "url": links["cimri"]})
+            if comp_row:
+                keyboard.append(comp_row)
+
+            if links.get("akakce_gpu"):
+                gpu_name = ""
+                if isinstance(hardware_spec, dict):
+                    gpu_name = str(hardware_spec.get("gpu") or "").strip()
+                elif isinstance(hardware_spec, str) and hardware_spec.strip():
+                    try:
+                        parsed_spec = json.loads(hardware_spec)
+                        if isinstance(parsed_spec, dict):
+                            gpu_name = str(parsed_spec.get("gpu") or "").strip()
+                    except Exception:
+                        gpu_name = ""
+                if not gpu_name:
+                    gpu_name = "GPU"
+                keyboard.append([
+                    {"text": f"🎮 {gpu_name} Fiyatı (Akakçe)", "url": links["akakce_gpu"]}
+                ])
+
+        # Final Row (En Altta): Store link (Ergonomic mobile thumb reach)
+        keyboard.append([
+            {"text": button_text, "url": product_url}
+        ])
 
         return {"inline_keyboard": keyboard}
+
+    def send_hardware_drift(
+        self,
+        product: Union[Dict[str, Any], Any],
+        old_spec: Optional[Union[Dict[str, Any], str]],
+        new_spec: Optional[Union[Dict[str, Any], str]],
+        changes: List[str],
+        new_price: float,
+        old_price: Optional[float] = None,
+    ) -> bool:
+        """
+        Sends a high-priority alert when a prebuilt PC's core hardware components (GPU/CPU/RAM/SSD)
+        undergo drift, informing the user of the swapped parts and baseline price reset.
+        """
+        if not self.is_configured():
+            logger.warning("TelegramNotifier is not configured. send_hardware_drift skipped.")
+            return False
+
+        info = self._extract_product_info(product)
+        title_escaped = html.escape(info["title"], quote=False)
+        url = html.escape(info["url"], quote=True)
+        store = html.escape(info["store"], quote=False)
+        formatted_price = self.format_price(new_price)
+
+        changes_lines = [f"• {html.escape(c, quote=False)}" for c in changes]
+        changes_text = "\n".join(changes_lines) if changes_lines else "• Donanım bileşenleri güncellendi."
+
+        if old_price is not None and old_price > 0:
+            formatted_old_price = self.format_price(old_price)
+            diff_tl = new_price - old_price
+            diff_pct = (abs(diff_tl) / old_price * 100.0)
+            if diff_tl < -0.01:
+                diff_str = f" (-{self.format_price(abs(diff_tl))}, -%{diff_pct:.1f})"
+                new_icon = "🔥"
+            elif diff_tl > 0.01:
+                diff_str = f" (+{self.format_price(diff_tl)}, +%{diff_pct:.1f})"
+                new_icon = "📈"
+            else:
+                diff_str = " (Fiyat Değişmedi)"
+                new_icon = "💰"
+
+            price_block = (
+                f"❌ <b>Eski Konfigürasyon Fiyatı:</b> <s>{formatted_old_price}</s>\n"
+                f"{new_icon} <b>Yeni Konfigürasyon Fiyatı:</b> <b>{formatted_price}</b>{diff_str}"
+            )
+        else:
+            price_block = f"💰 <b>Yeni Konfigürasyon Fiyatı:</b> <b>{formatted_price}</b>"
+
+        message = (
+            "🔄 <b>[HAZIR SİSTEM PARÇA DEĞİŞİMİ TESPİT EDİLDİ]</b>\n\n"
+            f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
+            f"🏪 <b>{store}</b> | <b>Hazır Sistem</b>\n\n"
+            "⚠️ <b>Sistem içerisindeki ana donanım güncellendi:</b>\n"
+            f"{changes_text}\n\n"
+            f"{price_block}\n"
+            "📌 <i>Eski konfigürasyon fiyat geçmişi sıfırlandı; bu yeni donanım için takip başlatıldı.</i>"
+        )
+
+        product_id = info.get("id") or (product.get("id") if isinstance(product, dict) else getattr(product, "id", None))
+        keyboard = self.create_deal_keyboard(
+            product_url=info["url"],
+            product_id=product_id,
+            button_text="🛒 Ürüne Git",
+            title=info["title"],
+            category="Hazır Sistem",
+            hardware_spec=new_spec,
+        )
+        return self.send_message(message, parse_mode="HTML", reply_markup=keyboard)
 
     def send_test_message(self) -> bool:
         """Sends a verification message to confirm Telegram bot configuration."""

@@ -466,6 +466,7 @@ class TestSubsequentCycleNotifications:
         engine.min_discount_tl = 1000.0
         engine.min_discount_percent = 5.0
         engine.categories = []
+        engine.products = [{"url": url, "category": "Laptop"}]
 
         # Drop: 100,000 -> 98,500 (1,500 TL drop, but only 1.5% < 5%) -> High-ticket anti-noise filter blocks it
         dropped = ParsedProduct(url=url, title="Pahalı Laptop", normal_price=98500.0, is_in_stock=True)
@@ -556,6 +557,7 @@ class TestSubsequentCycleNotifications:
         engine.min_discount_tl = 1000.0
         engine.min_discount_percent = 5.0
         engine.categories = []
+        engine.products = [{"url": url, "category": "Laptop"}]
 
         # Drop: 100,000 -> 94,000 (6,000 TL drop, 6.0% >= 5% and 6,000 >= 1500 TL) -> Triggers!
         dropped = ParsedProduct(url=url, title="Pahalı Laptop", normal_price=94000.0, is_in_stock=True)
@@ -587,6 +589,7 @@ class TestSubsequentCycleNotifications:
         engine.min_discount_tl = 1000.0
         engine.min_discount_percent = 5.0
         engine.categories = []
+        engine.products = [{"url": url, "category": "RAM"}]
 
         # Drop: 3,000 -> 2,700 (300 TL drop < 1000 TL, but 10.0% >= 5%) -> OR logic must trigger
         dropped = ParsedProduct(url=url, title="DDR5 RAM", normal_price=2700.0, is_in_stock=True)
@@ -938,7 +941,7 @@ class TestHybridPeerAndTargetAlerts:
 
         with patch.object(engine.scraper, "fetch_html", return_value="<html>mock</html>"), \
              patch.object(engine.scraper, "parse_category_page", return_value=[new_glitch_5090]), \
-             patch.object(engine.scraper, "parse_product_page", return_value=None), \
+             patch.object(engine.scraper, "parse_product_page", return_value=new_glitch_5090), \
              patch.object(engine.notifier, "send_price_drop") as mock_send_drop, \
              patch("time.sleep"):
 

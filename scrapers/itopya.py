@@ -80,8 +80,17 @@ class ItopyaScraper(BaseScraper):
         first_html = None
         for attempt in range(1, 3):
             try:
-                resp = self.session.get(url, headers=req_headers, timeout=25)
-                resp.raise_for_status()
+                cffi = self.cffi_session
+                if cffi is not None:
+                    try:
+                        resp = cffi.get(url, headers=req_headers, timeout=20)
+                        resp.raise_for_status()
+                    except Exception:
+                        resp = self.session.get(url, headers=req_headers, timeout=25)
+                        resp.raise_for_status()
+                else:
+                    resp = self.session.get(url, headers=req_headers, timeout=25)
+                    resp.raise_for_status()
                 # If a specific product page redirected to homepage, it's not the product page
                 if ("_u" in url or "_h" in url) and resp.url.rstrip("/") in ["https://www.itopya.com", "http://www.itopya.com"]:
                     return ""
