@@ -72,6 +72,7 @@ def analyze_discount(
     product_id: int,
     new_price: float,
     claimed_old_price: float,
+    cross_store_matches: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Evaluates whether a reported price decrease represents a genuine discount
@@ -150,7 +151,19 @@ def analyze_discount(
             )
     else:
         # Genuine deal: determine if All-Time Low, Window Low, or Returning Low
-        if new_price < (min_recorded - 0.01):
+        cheaper_market = []
+        if cross_store_matches:
+            cheaper_market = [
+                m for m in cross_store_matches
+                if isinstance(m, dict) and m.get("price") and float(m["price"]) < (new_price - 0.50)
+            ]
+
+        if cheaper_market:
+            cheapest = min(cheaper_market, key=lambda m: float(m["price"]))
+            c_store = cheapest.get("store", "Piyasa")
+            c_price = format_price_tr(float(cheapest["price"]))
+            compact_badge = f"🏷️ <b>MAĞAZA DİBİ:</b> Bu mağazadaki en düşük fiyat! (Piyasada daha uygun: {c_store} {c_price})"
+        elif new_price < (min_recorded - 0.01):
             compact_badge = "🏆 <b>REKOR DİP:</b> Tüm zamanların en ucuzu!"
         elif new_price <= (min_recorded + 0.01):
             min_dt = parse_dt(min_entry.get("recorded_at")) if min_entry else None

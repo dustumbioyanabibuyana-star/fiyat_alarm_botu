@@ -1469,6 +1469,17 @@ class PriceTrackerEngine:
                 if any(c in kw for c in ["7800x3d", "9800x3d"]) and not is_pure_cpu(parsed.title, kw):
                     continue
 
+                # Hardware validation: If target alert is for a GPU or CPU, check actual parsed hardware spec
+                gpu_keywords = ["5090", "5080", "5070", "5060", "4090", "4080", "4070", "4060", "9070", "7900"]
+                if spec and spec.get("gpu") and any(g in kw for g in gpu_keywords):
+                    if kw not in spec["gpu"].lower():
+                        continue
+
+                cpu_keywords = ["7800x3d", "9800x3d", "9900x3d", "9950x3d", "14900k", "13900k", "285k", "265k"]
+                if spec and spec.get("cpu") and any(c in kw for c in cpu_keywords):
+                    if kw not in spec["cpu"].lower():
+                        continue
+
                 if kw and kw in title_lower:
                     target_key = (parsed.url, kw)
                     if target_key not in self._alerted_targets:
@@ -1603,6 +1614,16 @@ class PriceTrackerEngine:
                             url=parsed.url,
                         )
                         try:
+                            cross_store_matches = self.db.find_cross_store_prices(
+                                title=parsed.title,
+                                current_store=updated_row.get("store", ""),
+                                category=updated_row.get("category", ""),
+                                limit=3,
+                            )
+                        except Exception:
+                            cross_store_matches = []
+
+                        try:
                             if __package__:
                                 from .analytics import analyze_discount
                             else:
@@ -1612,21 +1633,13 @@ class PriceTrackerEngine:
                                 product_id=updated_row["id"],
                                 new_price=new_price,
                                 claimed_old_price=old_price,
+                                cross_store_matches=cross_store_matches,
                             )
                         except Exception:
                             fake_analysis = None
 
                         is_glitch = bool(discount_pct >= 50.0 and saving_tl >= 2500.0)
                         is_all_time_low = bool(old_lowest is not None and old_lowest > 0 and new_price < (old_lowest - 1.0))
-                        try:
-                            cross_store_matches = self.db.find_cross_store_prices(
-                                title=parsed.title,
-                                current_store=updated_row.get("store", ""),
-                                category=updated_row.get("category", ""),
-                                limit=3,
-                            )
-                        except Exception:
-                            cross_store_matches = []
 
                         self.notifier.send_price_drop(
                             updated_row,

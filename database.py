@@ -66,6 +66,46 @@ def extract_model_token(title: str) -> Optional[str]:
     return None
 
 
+def extract_canonical_store_id(url: str) -> Optional[str]:
+    """
+    Extracts persistent product ID / SKU from retailer URLs where title slug might mutate
+    (e.g., when a prebuilt PC swaps a component).
+    Returns a normalized key (e.g., 'itopya:_h31626', 'incehesap:76197', etc.) or None.
+    """
+    if not url:
+        return None
+    url_clean = url.split("?")[0].rstrip("/")
+    # 1. Itopya: ..._h31626
+    m = re.search(r'(_h\d+)$', url_clean, re.I)
+    if m:
+        return f"itopya:{m.group(1).lower()}"
+    # 2. Incehesap: ...-fiyati-76197
+    m = re.search(r'-fiyati-(\d+)$', url_clean, re.I)
+    if m:
+        return f"incehesap:{m.group(1)}"
+    # 3. GamingGen: .../urun/(\d+)
+    m = re.search(r'/urun/(\d+)', url_clean, re.I)
+    if m:
+        return f"gaminggen:{m.group(1)}"
+    # 4. Amazon: /dp/B0...
+    m = re.search(r'/(?:dp|gp/product)/([A-Z0-9]{10})', url, re.I)
+    if m:
+        return f"amazon:{m.group(1).upper()}"
+    # 5. Hepsiburada: -pm-HBC000...
+    m = re.search(r'-pm-([A-Za-z0-9]+)', url_clean, re.I)
+    if m:
+        return f"hepsiburada:{m.group(1).upper()}"
+    # 6. Trendyol: -p-123456
+    m = re.search(r'-p-(\d+)', url_clean, re.I)
+    if m:
+        return f"trendyol:{m.group(1)}"
+    # 7. Tebilon: -(\\d+)$ or /urun/...-(\\d+)
+    m = re.search(r'tebilon\.com/.*?-(?:p-)?(\d+)$', url_clean, re.I)
+    if m:
+        return f"tebilon:{m.group(1)}"
+    return None
+
+
 class Database:
     """Manages SQLite operations for products and their price history."""
 
@@ -239,11 +279,17 @@ class Database:
             return [dict(row) for row in cursor.fetchall()]
 
     def get_product_by_url(self, url: str) -> Optional[Dict[str, Any]]:
-        """Returns product record by url if exists, else None."""
+        """Returns product record by url if exists, else checks canonical store ID if slug mutated."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM products WHERE url = ?", (url,))
             row = cursor.fetchone()
+            if not row:
+                canon_id = extract_canonical_store_id(url)
+                if canon_id:
+                    prefix, raw_id = canon_id.split(":", 1)
+                    cursor.execute("SELECT * FROM products WHERE url LIKE ? ORDER BY id DESC LIMIT 1", (f"%{raw_id}%",))
+                    row = cursor.fetchone()
             if not row:
                 return None
             res = dict(row)
@@ -256,6 +302,11 @@ class Database:
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("UPDATE products SET last_checked_at = ? WHERE url = ?", (now_str, url))
+            if cursor.rowcount == 0:
+                canon_id = extract_canonical_store_id(url)
+                if canon_id:
+                    prefix, raw_id = canon_id.split(":", 1)
+                    cursor.execute("UPDATE products SET last_checked_at = ?, url = ? WHERE url LIKE ?", (now_str, url, f"%{raw_id}%"))
             conn.commit()
 
     def batch_update_last_checked(self, urls: List[str]) -> None:
@@ -358,6 +409,18 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM products WHERE url = ?", (url,))
             existing = cursor.fetchone()
+
+            if existing is None:
+                canon_id = extract_canonical_store_id(url)
+                if canon_id:
+                    prefix, raw_id = canon_id.split(":", 1)
+                    cursor.execute("SELECT * FROM products WHERE url LIKE ? ORDER BY id DESC LIMIT 1", (f"%{raw_id}%",))
+                    matched = cursor.fetchone()
+                    if matched is not None:
+                        # Existing product with mutated URL slug detected. Migrate URL in-place.
+                        cursor.execute("UPDATE products SET url = ? WHERE id = ?", (url, matched["id"]))
+                        conn.commit()
+                        existing = matched
 
             if existing is None:
                 is_new_product = True
@@ -493,6 +556,7 @@ class Database:
 
             if existing is not None:
                 updated_row = dict(existing)
+                updated_row["url"] = url
                 updated_row["title"] = title
                 updated_row["store"] = store
                 updated_row["category"] = prod_category
@@ -546,6 +610,15 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT id, current_price, lowest_price FROM products WHERE url = ?", (url,))
             row = cursor.fetchone()
+            if not row:
+                canon_id = extract_canonical_store_id(url)
+                if canon_id:
+                    prefix, raw_id = canon_id.split(":", 1)
+                    cursor.execute("SELECT id, current_price, lowest_price FROM products WHERE url LIKE ? ORDER BY id DESC LIMIT 1", (f"%{raw_id}%",))
+                    row = cursor.fetchone()
+                    if row is not None:
+                        cursor.execute("UPDATE products SET url = ? WHERE id = ?", (url, row["id"]))
+                        conn.commit()
             if not row:
                 return False
 

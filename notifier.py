@@ -327,8 +327,24 @@ class TelegramNotifier:
         if is_vip:
             header_lines.insert(0, "🎯 <b>[ÖNCELİKLİ TAKİP / VIP ÜRÜN]</b>")
 
+        # Check cross-store competitor prices
+        cheaper_competitor_store = None
+        cheaper_competitor_price = 0.0
+        if cross_store_matches:
+            cheaper_list = [
+                m for m in cross_store_matches
+                if isinstance(m, dict) and m.get("price") and float(m["price"]) < (new_price - 0.50)
+            ]
+            if cheaper_list:
+                cheapest_comp = min(cheaper_list, key=lambda m: float(m["price"]))
+                cheaper_competitor_store = cheapest_comp.get("store", "Piyasa")
+                cheaper_competitor_price = float(cheapest_comp["price"])
+
         if is_all_time_low:
-            header_lines.append("🔥 <b>TÜM ZAMANLARIN EN DİP FİYATI (ATL)</b>")
+            if cheaper_competitor_store:
+                header_lines.append(f"🏪 <b>{store.upper()} DİP FİYATI</b>")
+            else:
+                header_lines.append("🔥 <b>TÜM ZAMANLARIN EN DİP FİYATI (ATL)</b>")
 
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
         badge_str = f" • {campaign_badge}" if campaign_badge else ""
@@ -374,7 +390,10 @@ class TelegramNotifier:
         )
 
         if fake_analysis and fake_analysis.get("compact_badge"):
-            message += f"\n\n{fake_analysis['compact_badge']}"
+            badge_text = str(fake_analysis["compact_badge"])
+            if cheaper_competitor_store and ("Tüm zamanların en ucuzu" in badge_text or "REKOR DİP" in badge_text):
+                badge_text = f"🏷️ <b>MAĞAZA DİBİ:</b> {store}'daki en düşük fiyat! (Piyasada daha uygun: {cheaper_competitor_store} {self.format_price(cheaper_competitor_price)})"
+            message += f"\n\n{badge_text}"
         elif fake_analysis and fake_analysis.get("is_fake"):
             med = self.format_price(fake_analysis.get("median_price"))
             message += f"\n\n⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı | Piyasa medyanı: <b>{med}</b>"
