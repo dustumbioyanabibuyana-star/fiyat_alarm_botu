@@ -285,6 +285,14 @@ def is_valid_category_product(title: str, category: str) -> bool:
             return False
         return True
 
+    # 3. Monitör (Monitor) validation: Reject cables, mounts, arms, and non-display accessories
+    if "monitor" in cat_norm:
+        if any(kw in t_norm for kw in ["vga kablo", "hdmi kablo", "dp kablo", "displayport kablo", "monitor kolu", "aski aparati", "temizleme kiti", "ekran temizleme", "screenbar", "monitor isigi", "lamba"]):
+            return False
+        if ("kablo" in t_norm or "cable" in t_norm) and not ("monitor" in t_norm and any(s in t_norm for s in ["hz", "ips", "oled", "va", "fhd", "qhd", "uhd", "inc", "inch", "''", '"'])):
+            return False
+        return True
+
     return True
 
 

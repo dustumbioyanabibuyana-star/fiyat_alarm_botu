@@ -6,9 +6,9 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category
+    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
 except (ImportError, ValueError):
-    from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category
+    from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
 
 logger = logging.getLogger("fiyat_alarm_botu.trendyol")
 
@@ -53,12 +53,24 @@ class TrendyolScraper(BaseScraper):
     STORE_NAME = "Trendyol"
     store_name = "Trendyol"
 
-    def parse_category_page(self, html: str) -> List[ParsedProduct]:
+    def parse_category_page(self, html: str, url: str = "") -> List[ParsedProduct]:
         """Parses product listing cards on Trendyol category or search pages."""
         if not html:
             return []
 
         products: List[ParsedProduct] = []
+        inferred_cat = ""
+        u_lower = (url or "").lower()
+        if "103668" in u_lower or "monitor" in u_lower:
+            inferred_cat = "Oyuncu Monitörü"
+        elif "108443" in u_lower or "ekran-karti" in u_lower:
+            inferred_cat = "Ekran Kartı"
+        elif "108543" in u_lower or "islemci" in u_lower:
+            inferred_cat = "İşlemci"
+        elif "108545" in u_lower or "ram" in u_lower or "bellek" in u_lower:
+            inferred_cat = "RAM Bellek"
+        elif "106090" in u_lower or "hazir-sistem" in u_lower or "masaustu" in u_lower:
+            inferred_cat = "Hazır Sistem" 
 
         # 1. Primary: Extract from embedded window["__single-search-result__PROPS"] JSON state
         try:
@@ -87,7 +99,7 @@ class TrendyolScraper(BaseScraper):
                         else:
                             full_title = name or "Trendyol Ürünü"
 
-                        if is_accessory_for_category(full_title, ""):
+                        if is_accessory_for_category(full_title, inferred_cat) or not is_valid_category_product(full_title, inferred_cat):
                             continue
 
                         price_dict = p.get('price', {})
@@ -159,7 +171,7 @@ class TrendyolScraper(BaseScraper):
             if brand_el and brand_el.get_text(strip=True) not in title:
                 title = f"{brand_el.get_text(strip=True)} {title}".strip()
 
-            if is_accessory_for_category(title, ""):
+            if is_accessory_for_category(title, inferred_cat) or not is_valid_category_product(title, inferred_cat):
                 continue
 
             price_el = card.select_one(".prc-box-dscntd, .prc-dsc, .product-price")

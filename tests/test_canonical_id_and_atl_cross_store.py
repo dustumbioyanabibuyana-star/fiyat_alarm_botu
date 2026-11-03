@@ -87,6 +87,7 @@ def test_target_alert_hardware_spec_validation():
     engine.notifier = MagicMock()
     engine.db = MagicMock()
     engine.db.get_product_by_url.return_value = None
+    engine.db.find_peer_benchmark.return_value = None
     engine.db.upsert_product.return_value = ({"id": 1, "url": "test", "store": "İtopya", "title": "test", "current_price": 240260.84, "lowest_price": 240260.84, "is_in_stock": 1, "category": "Hazır Sistem"}, True, False)
     engine._alerted_targets = set()
     
@@ -123,6 +124,7 @@ def test_target_alert_hits_when_gpu_matches():
     engine.notifier = MagicMock()
     engine.db = MagicMock()
     engine.db.get_product_by_url.return_value = None
+    engine.db.find_peer_benchmark.return_value = None
     engine.db.upsert_product.return_value = ({"id": 1, "url": "test", "store": "İtopya", "title": "test", "current_price": 240260.84, "lowest_price": 240260.84, "is_in_stock": 1, "category": "Hazır Sistem"}, True, False)
     engine._alerted_targets = set()
     
@@ -251,3 +253,28 @@ def test_filament_and_accessories_rejected_for_gpu():
     assert is_valid_category_product("CRUCIAL PRO 16G (1x16G) DDR5-5600", "RAM Bellek") is True
     assert is_valid_category_product("Samsung 990 PRO 2TB PCIe 4.0 NVMe M.2 SSD", "SSD") is True
 
+
+
+def test_vga_cables_and_accessories_rejected_for_monitor():
+    """Verify that cables, stands, and mounts are rejected for Monitor category."""
+    from scrapers.base import is_accessory_for_category, is_valid_category_product
+
+    cables = [
+        "Bk Gift S-LINK SL-VGA10, 15Pin, İki Ucu Erkek, 10mt, VGA Kablosu",
+        "S-Link SL-HDMI20 4K Ultra HD HDMI Kablo 2 Metre",
+        "Paugge Vesa Sertifikalı Displayport 1.4 Kablo 2m",
+        "North Bayou NB F80 Amortisörlü 17-30'' Monitör Kolu",
+        "ScreenBar E-Reading LED Monitör Işığı Lambası",
+    ]
+    for c in cables:
+        assert is_accessory_for_category(c, "Oyuncu Monitörü") is True
+        assert is_valid_category_product(c, "Oyuncu Monitörü") is False
+
+    valid_monitors = [
+        "AOC AGON PRO AG276QGS2 27″ 360Hz 1ms Fast IPS Gaming Monitör",
+        'MSI 26.5" MPG 271QRX QD-OLED 360Hz 0.03ms Gaming Monitör',
+        'ASUS ROG Swift PG27AQDM 27 240Hz 0.03ms OLED Oyuncu Monitörü',
+    ]
+    for m in valid_monitors:
+        assert is_accessory_for_category(m, "Oyuncu Monitörü") is False
+        assert is_valid_category_product(m, "Oyuncu Monitörü") is True
