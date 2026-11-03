@@ -144,6 +144,20 @@ class IncehesapScraper(BaseScraper):
 
         for card in cards:
             try:
+                # Skip promo/cross-sell carousel/slider cards
+                is_promo_container = False
+                for p in card.parents:
+                    if not hasattr(p, "get"):
+                        continue
+                    p_classes = " ".join(p.get("class", [])) if isinstance(p.get("class"), list) else str(p.get("class", ""))
+                    p_id = str(p.get("id", ""))
+                    combined = (p_classes + " " + p_id).lower()
+                    if any(term in combined for term in ["carousel", "swiper", "slider", "firsat", "sidebar", "banner", "recommended", "cok-satan", "birlikte"]):
+                        is_promo_container = True
+                        break
+                if is_promo_container:
+                    continue
+
                 raw_json = card.get("data-gaitem") or card.get("data-product")
                 title = None
                 price = None

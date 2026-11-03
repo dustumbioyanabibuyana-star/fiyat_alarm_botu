@@ -225,3 +225,29 @@ def test_cross_store_more_expensive_preserves_global_atl():
     # Global ATL is preserved
     assert "TÜM ZAMANLARIN EN DİP FİYATI (ATL)" in msg
     assert "Tüm zamanların en ucuzu!" in msg
+
+
+def test_filament_and_accessories_rejected_for_gpu():
+    """Verify that 3D printer filaments, monitors, keyboards, etc. cannot enter GPU category."""
+    from scrapers.base import is_valid_category_product, is_accessory_for_category
+
+    # 1. 3D Printer filament MUST be rejected for Ekran Kartı
+    filament_title = "Beta PLA Matte 1.75mm Filament Ash Grey"
+    assert is_valid_category_product(filament_title, "Ekran Kartı") is False
+    assert is_accessory_for_category(filament_title, "Ekran Kartı") is True
+
+    # 2. Genuine graphics cards with attached model numbers MUST be accepted
+    assert is_valid_category_product("Palit RTX5060TI 16GB Oc White 128BIT Gddr7", "Ekran Kartı") is True
+    assert is_valid_category_product("Asus RTX5060 8gb DUAL-RTX5060-O8G Gddr7", "Ekran Kartı") is True
+    assert is_valid_category_product("MSI GeForce RTX 5090 32GB Gaming X Trio", "Ekran Kartı") is True
+
+    # 3. Miscategorized hardware in GPU category MUST be rejected
+    assert is_valid_category_product("AOC 27G50Z 27″ 260Hz Fast IPS Oyuncu Monitörü", "Ekran Kartı") is False
+    assert is_valid_category_product("GamePower Nama RGB Mekanik Hot Swap Gaming Klavye", "Ekran Kartı") is False
+    assert is_valid_category_product("MageGee Scout 12.000DPI Gaming Mouse", "Ekran Kartı") is False
+    assert is_valid_category_product("Havit Gamenote SK772BT Bluetooth Soundbar", "Ekran Kartı") is False
+
+    # 4. RAM and SSD validation
+    assert is_valid_category_product("CRUCIAL PRO 16G (1x16G) DDR5-5600", "RAM Bellek") is True
+    assert is_valid_category_product("Samsung 990 PRO 2TB PCIe 4.0 NVMe M.2 SSD", "SSD") is True
+

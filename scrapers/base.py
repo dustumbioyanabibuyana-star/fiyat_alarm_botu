@@ -71,7 +71,12 @@ def is_accessory_for_category(title: str, category: str) -> bool:
         "karbonmonoksit", "karbon monoksit", "co alarmı", "co alarmi", "co dedektör", "co dedektoru", "co detektörü", "co detektoru",
         "duman dedektörü", "duman dedektoru", "gaz dedektörü", "gaz dedektoru",
         "çeviri cihazı", "ceviri cihazi", "tercüme cihazı", "tercume cihazi", "çeviri makinesi", "ceviri makinesi",
-        "dart oku", "dart tahtası", "dart tahtasi"
+        "dart oku", "dart tahtası", "dart tahtasi",
+        # 3D Printing, Filaments, Resins & Consumables
+        "filament", "pla matte", "pla plus", "pla+", "petg", "abs filament", "tpu filament",
+        "reçine", "recine", "3d reçine", "3d recine", "3d yazıcı", "3d yazici", "3d printer",
+        "nozzle", "hotend", "heatbed", "yapı tablası", "yapi tablasi", "reçine tankı", "recine tanki",
+        "bambu lab", "creality", "anycubic", "elegoo", "esun", "porima"
     ]
     t_norm_check = normalize_tr(title)
     for kw in universal_junk_keywords:
@@ -110,7 +115,10 @@ def is_accessory_for_category(title: str, category: str) -> bool:
             "monitör standı", "monitor standi", "monitör kolu", "monitor kolu", "amortisörlü", "amortisorlu",
             "laptop", "dizüstü", "notebook", "taşınabilir bilgisayar", "oyun bilgisayarı",
             "hazır sistem", "masaüstü bilgisayar", "gaming pc", "oyuncu bilgisayarı",
-            "semruk", "tulpar", "abra", "nitro 16", "legion", "excalibur", "omen", "victus"
+            "semruk", "tulpar", "abra", "nitro 16", "legion", "excalibur", "omen", "victus",
+            # Miscategorized non-GPU peripherals & consumables
+            "klavye", "keyboard", "mouse", "fare", "kulaklık", "headset", "soundbar", "hoparlör",
+            "monitör", "monitor", "filament", "reçine", "3d yazıcı", "3d printer"
         ]
         for kw in gpu_accessory_keywords:
             if re.search(r"(?:^|[^\w])" + re.escape(kw) + r"(?:[^\w]|$)", t_lower):
@@ -269,6 +277,13 @@ def is_valid_category_product(title: str, category: str) -> bool:
             "am4", "am5", "soket am", "socket am"
         ]
         return any(h in t_norm for h in cpu_hallmarks)
+
+    # 2. Ekran Kartı (GPU) validation: Reject miscategorized peripherals and consumables
+    if "ekran kart" in cat_norm or "gpu" in cat_norm:
+        non_gpu_pat = re.compile(r'\b(?:monitor|klavye|keyboard|mouse|fare|kulaklik|headset|soundbar|hoparlor|filament|yazici|recine)')
+        if non_gpu_pat.search(t_norm):
+            return False
+        return True
 
     return True
 
