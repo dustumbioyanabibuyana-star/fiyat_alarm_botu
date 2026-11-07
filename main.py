@@ -2123,13 +2123,19 @@ class PriceTrackerEngine:
                         notify_restock=cat_notify_restock,
                     )
             except Exception as e:
-                self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
-                probe_resolved = True
-                if any(k in str(e).lower() for k in ["bakim", "403", "503", "koruma", "cloudflare"]):
-                    self.ui.log_warning(f"[{store_label}] Site gecici koruma/Cloudflare modunda oldugu icin atlandi: {category_name or url}")
+                err_str = str(e).lower()
+                is_paginated_404 = ("404" in err_str and any(p in url.lower() for p in ["pi=", "page=", "sayfa=", "p="]))
+                if is_paginated_404:
+                    probe_resolved = True
+                    logger.debug(f"[{store_label}] Kategori sayfa sonuna ulasildi (404 Not Found): {url}")
                 else:
-                    self.ui.log_error(f"[{store_label}] Kategori taranirken hata olustu ({url}): {e}")
-                stats["errors"] += 1
+                    self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+                    probe_resolved = True
+                    if any(k in err_str for k in ["bakim", "403", "503", "koruma", "cloudflare"]):
+                        self.ui.log_warning(f"[{store_label}] Site gecici koruma/Cloudflare modunda oldugu icin atlandi: {category_name or url}")
+                    else:
+                        self.ui.log_error(f"[{store_label}] Kategori taranirken hata olustu ({url}): {e}")
+                    stats["errors"] += 1
             finally:
                 if is_probe and not probe_resolved:
                     self.circuit_breaker.release_probe(url)
@@ -2504,24 +2510,28 @@ class PriceTrackerEngine:
                         notify_restock=cat_notify_restock,
                     )
             except Exception as e:
-                self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
-                probe_resolved = True
-                stats["errors"] += 1
-                domain_cycle_stats[domain]["targets_executed"] += 1
-                domain_cycle_stats[domain]["errors"] += 1
                 err_str = str(e).lower()
-                is_429 = ("429" in err_str or "rate limit" in err_str or getattr(e, "status_code", None) == 429)
-                if is_429:
-                    domain_cycle_stats[domain]["had_429"] = True
-                if hasattr(self, "adaptive_scheduler"):
-                    self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=False, is_429=is_429)
-                err_str = str(e).lower()
-                if any(k in err_str for k in ["bakim", "403", "503", "koruma", "cloudflare"]):
-                    self.ui.log_warning(f"[{store_label}] Site gecici koruma/Cloudflare modunda oldugu icin atlandi: {category_name or url}")
-                elif any(k in err_str for k in ["nameresolutionerror", "getaddrinfo", "11002", "failed to resolve", "could not resolve host"]):
-                    self.ui.log_warning(f"[{store_label}] Gecici DNS/baglanti yogunlugu nedeniyle atlandi: {category_name or url}")
+                is_paginated_404 = ("404" in err_str and any(p in url.lower() for p in ["pi=", "page=", "sayfa=", "p="]))
+                if is_paginated_404:
+                    probe_resolved = True
+                    logger.debug(f"[{store_label}] Kategori sayfa sonuna ulasildi (404 Not Found): {url}")
                 else:
-                    self.ui.log_error(f"[{store_label}] Kategori taranirken hata olustu ({url}): {e}")
+                    self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
+                    probe_resolved = True
+                    stats["errors"] += 1
+                    domain_cycle_stats[domain]["targets_executed"] += 1
+                    domain_cycle_stats[domain]["errors"] += 1
+                    is_429 = ("429" in err_str or "rate limit" in err_str or getattr(e, "status_code", None) == 429)
+                    if is_429:
+                        domain_cycle_stats[domain]["had_429"] = True
+                    if hasattr(self, "adaptive_scheduler"):
+                        self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=False, is_429=is_429)
+                    if any(k in err_str for k in ["bakim", "403", "503", "koruma", "cloudflare"]):
+                        self.ui.log_warning(f"[{store_label}] Site gecici koruma/Cloudflare modunda oldugu icin atlandi: {category_name or url}")
+                    elif any(k in err_str for k in ["nameresolutionerror", "getaddrinfo", "11002", "failed to resolve", "could not resolve host"]):
+                        self.ui.log_warning(f"[{store_label}] Gecici DNS/baglanti yogunlugu nedeniyle atlandi: {category_name or url}")
+                    else:
+                        self.ui.log_error(f"[{store_label}] Kategori taranirken hata olustu ({url}): {e}")
             finally:
                 if is_probe and not probe_resolved:
                     self.circuit_breaker.release_probe(url)

@@ -544,7 +544,7 @@ categories:
     category: "İşlemci"
 
 
-  # Trendyol - Yüksek Yenileme Hızlı Oyuncu Monitörleri (31 Sayfa)
+  # Trendyol - Yüksek Yenileme Hızlı Oyuncu Monitörleri (30 Sayfa)
   - url: "https://www.trendyol.com/sr?wc=103668&attr=315%7C1218564_24145718_3424_3425_1183457_415141"
     category: "Oyuncu Monitörü"
   - url: "https://www.trendyol.com/sr?wc=103668&attr=315%7C1218564_24145718_3424_3425_1183457_415141&pi=2"
@@ -604,8 +604,6 @@ categories:
   - url: "https://www.trendyol.com/sr?wc=103668&attr=315%7C1218564_24145718_3424_3425_1183457_415141&pi=29"
     category: "Oyuncu Monitörü"
   - url: "https://www.trendyol.com/sr?wc=103668&attr=315%7C1218564_24145718_3424_3425_1183457_415141&pi=30"
-    category: "Oyuncu Monitörü"
-  - url: "https://www.trendyol.com/sr?wc=103668&attr=315%7C1218564_24145718_3424_3425_1183457_415141&pi=31"
     category: "Oyuncu Monitörü"
 
 

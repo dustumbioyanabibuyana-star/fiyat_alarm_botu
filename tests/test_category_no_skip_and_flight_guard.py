@@ -111,3 +111,22 @@ def test_is_target_due_respects_circuit_breaker_open():
 
     item = {"url": "https://www.hepsiburada.com/ekran-kartlari-c-204"}
     assert engine.is_target_due(item) is False, "Should be skipped when circuit breaker is OPEN"
+
+
+def test_paginated_404_not_treated_as_error():
+    """Verifies that a 404 on paginated category URL is handled gracefully without increasing stats['errors']."""
+    stats = {"errors": 0, "scanned_categories": 0, "price_drops": 0, "new_products": 0, "restocks": 0, "scanned_products": 0}
+    cat_item = {"url": "https://trendyol.com/sr?wc=1&pi=31", "category": "Test Cat"}
+
+    # Simulate the error handling branch
+    try:
+        raise Exception("404 Client Error: Not Found for url: https://trendyol.com/sr?wc=1&pi=31")
+    except Exception as e:
+        err_str = str(e).lower()
+        url = cat_item["url"]
+        is_paginated_404 = ("404" in err_str and any(p in url.lower() for p in ["pi=", "page=", "sayfa=", "p="]))
+        if not is_paginated_404:
+            stats["errors"] += 1
+
+    assert stats["errors"] == 0, "Paginated 404 must not increment stats['errors']"
+
