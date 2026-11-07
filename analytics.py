@@ -83,6 +83,7 @@ def analyze_discount(
     claimed_old_price: float,
     cross_store_matches: Optional[List[Dict[str, Any]]] = None,
     exclude_current: bool = True,
+    akakce_benchmark: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Evaluates whether a reported price decrease represents a genuine discount
@@ -176,6 +177,26 @@ def analyze_discount(
         verdict = "⚖️ <b>NORMAL FİYAT:</b> Fiyat geçmiş medyan mağaza seviyesinde."
 
     # -------------------------------------------------------------
+    # Akakce Market Benchmark Verification Override
+    # -------------------------------------------------------------
+    if akakce_benchmark and isinstance(akakce_benchmark, dict):
+        akakce_lowest = _safe_price(akakce_benchmark.get("lowest_price"))
+        sellers = int(akakce_benchmark.get("seller_count", 1))
+        if akakce_benchmark.get("is_cheaper_than_store") and akakce_lowest is not None:
+            is_fake = True
+            verdict = (
+                f"⚠️ <b>AKAKÇE UYARISI:</b> Piyasada daha ucuz satıcılar var! "
+                f"Akakçe en ucuz: {format_price_tr(akakce_lowest)} ({sellers} satıcı). "
+                f"Mağaza fiyatı ({format_price_tr(new_price)}) piyasa tabanının üstünde."
+            )
+        elif akakce_benchmark.get("is_store_lowest") and akakce_lowest is not None:
+            is_fake = False
+            verdict = (
+                f"🏆 <b>PİYASA REKORU:</b> Akakçe dahil tüm piyasanın en ucuzu! "
+                f"(Akakçe taban fiyatı: {format_price_tr(akakce_lowest)})"
+            )
+
+    # -------------------------------------------------------------
     # Compact Single-Line Badge Generation
     # -------------------------------------------------------------
     compact_badge = ""
@@ -184,7 +205,14 @@ def analyze_discount(
     min_entry = min(valid_history, key=lambda h: float(h["price"])) if valid_history else None
     lowest_date_str = format_tr_date(min_entry.get("recorded_at")) if min_entry else ""
 
-    if is_fake:
+    if akakce_benchmark and akakce_benchmark.get("is_cheaper_than_store"):
+        akakce_lowest = _safe_price(akakce_benchmark.get("lowest_price"))
+        sellers = int(akakce_benchmark.get("seller_count", 1))
+        compact_badge = f"⚠️ <b>AKAKÇE UYARISI:</b> Piyasada daha ucuz! En ucuz: {format_price_tr(akakce_lowest)} ({sellers} satıcı)"
+    elif akakce_benchmark and akakce_benchmark.get("is_store_lowest"):
+        akakce_lowest = _safe_price(akakce_benchmark.get("lowest_price"))
+        compact_badge = f"🏆 <b>TÜM PİYASANIN EN UCUZU (AKAKÇE REKORU):</b> Akakçe dahil piyasa tabanından daha ucuz! (Piyasa dip: {format_price_tr(akakce_lowest)})"
+    elif is_fake:
         diff = new_price - median_price
         if diff > 0.01:
             status_text = f"Normalden pahalı (+{format_price_tr(diff)})"

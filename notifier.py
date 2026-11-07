@@ -412,6 +412,7 @@ class TelegramNotifier:
         is_all_time_low: bool = False,
         cross_store_matches: Optional[List[Dict[str, Any]]] = None,
         is_vip: bool = False,
+        akakce_benchmark: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Formats rich HTML text for price drop alerts including glitch and cross-store badges."""
         info = self._extract_product_info(product)
@@ -459,7 +460,10 @@ class TelegramNotifier:
         # Check cross-store competitor prices
         cheaper_competitor_store = None
         cheaper_competitor_price = 0.0
-        if cross_store_matches:
+        if akakce_benchmark and akakce_benchmark.get("is_cheaper_than_store"):
+            cheaper_competitor_store = f"Akakçe ({akakce_benchmark.get('seller_count', 1)} satıcı)"
+            cheaper_competitor_price = float(akakce_benchmark.get("lowest_price", 0.0))
+        elif cross_store_matches:
             cheaper_list = [
                 m for m in cross_store_matches
                 if isinstance(m, dict) and _safe_price(m.get("price")) is not None and _safe_price(m.get("price")) <= (new_price + 0.50)
@@ -566,6 +570,7 @@ class TelegramNotifier:
         is_all_time_low: bool = False,
         cross_store_matches: Optional[List[Dict[str, Any]]] = None,
         hardware_spec: Optional[Union[Dict[str, Any], str]] = None,
+        akakce_benchmark: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """
         Constructs and sends a rich tiered price drop notification.
@@ -589,6 +594,7 @@ class TelegramNotifier:
             is_all_time_low=is_all_time_low,
             cross_store_matches=cross_store_matches,
             is_vip=is_vip,
+            akakce_benchmark=akakce_benchmark,
         )
 
         saving_tl = max(0.0, old_price - new_price)
@@ -607,6 +613,7 @@ class TelegramNotifier:
             title=info["title"],
             category=info.get("category", ""),
             hardware_spec=spec,
+            akakce_benchmark=akakce_benchmark,
         )
         sent = self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
         if chart_bytes and self.is_configured():
@@ -741,6 +748,7 @@ class TelegramNotifier:
         title: Optional[str] = None,
         category: str = "",
         hardware_spec: Optional[Union[Dict[str, Any], str]] = None,
+        akakce_benchmark: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Constructs an interactive Telegram inline keyboard for deal and drift notifications.
@@ -767,7 +775,10 @@ class TelegramNotifier:
             )
             comp_row = []
             if "akakce" in links and links["akakce"]:
-                comp_row.append({"text": "🔍 Akakçe", "url": links["akakce"]})
+                ak_url = links["akakce"]
+                if akakce_benchmark and akakce_benchmark.get("direct_url"):
+                    ak_url = akakce_benchmark["direct_url"]
+                comp_row.append({"text": "🔍 Akakçe", "url": ak_url})
             if "cimri" in links and links["cimri"]:
                 comp_row.append({"text": "⚖️ Cimri", "url": links["cimri"]})
             if comp_row:

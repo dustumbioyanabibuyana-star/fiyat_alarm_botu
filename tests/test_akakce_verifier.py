@@ -191,3 +191,94 @@ def test_verify_product_price_fail_safe(temp_db, monkeypatch):
     )
     assert res is None, "Fail-safe must return None on exception"
 
+
+def test_analyze_discount_with_akakce_cheaper_warning(temp_db):
+    """Verifies that analyze_discount flags fake/expensive discount if Akakçe has cheaper sellers."""
+    from analytics import analyze_discount
+
+    # Insert fake product & history
+    product_row, _, _ = temp_db.upsert_product("https://amazon.com/p1", "Amazon", "AMD Ryzen 7 9800X3D", "İşlemci", 25000.0, 30000.0)
+    product_id = product_row["id"]
+    temp_db.record_history(product_id, 30000.0)
+    temp_db.record_history(product_id, 29000.0)
+    temp_db.record_history(product_id, 28000.0)
+
+    akakce_bench = {
+        "lowest_price": 22795.78,
+        "seller_count": 123,
+        "direct_url": "https://akakce.com/islemci/9800x3d.html",
+        "is_cheaper_than_store": True,
+        "is_store_lowest": False,
+    }
+
+    analysis = analyze_discount(
+        temp_db,
+        product_id=product_id,
+        new_price=25000.0,
+        claimed_old_price=30000.0,
+        akakce_benchmark=akakce_bench,
+    )
+
+    assert analysis["is_fake"] is True
+    assert "AKAKÇE UYARISI" in analysis["compact_badge"]
+    assert "22.795" in analysis["compact_badge"]
+
+
+def test_analyze_discount_with_akakce_market_record(temp_db):
+    """Verifies that analyze_discount awards market record if store price beats Akakçe lowest."""
+    from analytics import analyze_discount
+
+    product_row, _, _ = temp_db.upsert_product("https://amazon.com/p2", "Amazon", "AMD Ryzen 7 9800X3D", "İşlemci", 22000.0, 26000.0)
+    product_id = product_row["id"]
+    temp_db.record_history(product_id, 26000.0)
+    temp_db.record_history(product_id, 25000.0)
+    temp_db.record_history(product_id, 24000.0)
+
+    akakce_bench = {
+        "lowest_price": 22795.78,
+        "seller_count": 123,
+        "direct_url": "https://akakce.com/islemci/9800x3d.html",
+        "is_cheaper_than_store": False,
+        "is_store_lowest": True,
+    }
+
+    analysis = analyze_discount(
+        temp_db,
+        product_id=product_id,
+        new_price=22000.0,
+        claimed_old_price=26000.0,
+        akakce_benchmark=akakce_bench,
+    )
+
+    assert analysis["is_fake"] is False
+    assert "TÜM PİYASANIN EN UCUZU" in analysis["compact_badge"]
+    assert "22.795" in analysis["compact_badge"]
+
+
+def test_notifier_direct_akakce_button():
+    """Verifies that notifier creates direct product link button when akakce_benchmark has direct_url."""
+    from notifier import TelegramNotifier
+
+    notifier = TelegramNotifier()
+    akakce_bench = {
+        "lowest_price": 22795.78,
+        "seller_count": 123,
+        "direct_url": "https://www.akakce.com/islemci/en-ucuz-amd-ryzen-7-9800x3d-fiyati,812013733.html",
+    }
+
+    kb = notifier.create_deal_keyboard(
+        product_url="https://amazon.com.tr/dp/B0XXX",
+        title="AMD Ryzen 7 9800X3D İşlemci",
+        category="İşlemci",
+        akakce_benchmark=akakce_bench,
+    )
+
+    found_akakce = False
+    for row in kb["inline_keyboard"]:
+        for btn in row:
+            if btn.get("text") == "🔍 Akakçe":
+                assert btn["url"] == akakce_bench["direct_url"]
+                found_akakce = True
+    assert found_akakce, "Direct Akakçe URL button must be present in inline keyboard"
+
+
