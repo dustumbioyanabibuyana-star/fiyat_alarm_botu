@@ -1643,6 +1643,23 @@ class PriceTrackerEngine:
 
                         try:
                             if __package__:
+                                from .akakce_verifier import verify_product_price
+                            else:
+                                from akakce_verifier import verify_product_price
+                            akakce_benchmark = verify_product_price(
+                                title=parsed.title,
+                                category=updated_row.get("category", ""),
+                                current_price=new_price,
+                                hardware_spec=spec,
+                                db=self.db,
+                                timeout=6.0,
+                            )
+                        except Exception as e:
+                            logger.debug(f"[AkakceVerification] Pas gecildi: {e}")
+                            akakce_benchmark = None
+
+                        try:
+                            if __package__:
                                 from .analytics import analyze_discount
                             else:
                                 from analytics import analyze_discount
@@ -1652,6 +1669,7 @@ class PriceTrackerEngine:
                                 new_price=new_price,
                                 claimed_old_price=old_price,
                                 cross_store_matches=cross_store_matches,
+                                akakce_benchmark=akakce_benchmark,
                             )
                         except Exception:
                             fake_analysis = None
@@ -1673,6 +1691,7 @@ class PriceTrackerEngine:
                             is_all_time_low=is_all_time_low,
                             cross_store_matches=cross_store_matches,
                             hardware_spec=spec,
+                            akakce_benchmark=akakce_benchmark,
                         )
                         if hasattr(self.db, "record_alert"):
                             self.db.record_alert(updated_row["id"], new_price)

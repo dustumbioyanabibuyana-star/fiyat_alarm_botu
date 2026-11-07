@@ -282,3 +282,60 @@ def test_notifier_direct_akakce_button():
     assert found_akakce, "Direct Akakçe URL button must be present in inline keyboard"
 
 
+def test_main_process_product_akakce_integration(temp_db, monkeypatch):
+    """Verifies that main._process_product queries Akakçe verification and attaches it to notification."""
+    import main
+    from main import PriceTrackerEngine
+    from scrapers.base import ParsedProduct
+
+    bot = PriceTrackerEngine(db=temp_db)
+    bot.is_baseline_run = False
+
+    # Pre-populate product in DB with old high price
+    prod_row, _, _ = temp_db.upsert_product(
+        url="https://vatan.com/p_9800",
+        title="AMD Ryzen 7 9800X3D İşlemci",
+        store="Vatan",
+        normal_price=30000.0,
+        category="İşlemci",
+    )
+    temp_db.record_history(prod_row["id"], 30000.0)
+    temp_db.record_history(prod_row["id"], 29000.0)
+
+    # Mock akakce_verifier.verify_product_price
+    called_akakce = []
+    def mock_verify(*args, **kwargs):
+        called_akakce.append(kwargs)
+        return {
+            "lowest_price": 22795.78,
+            "seller_count": 120,
+            "direct_url": "https://akakce.com/islemci/9800x3d.html",
+            "is_cheaper_than_store": False,
+            "is_store_lowest": True,
+        }
+
+    import akakce_verifier
+    monkeypatch.setattr(akakce_verifier, "verify_product_price", mock_verify)
+
+    # Mock notifier.send_price_drop
+    sent_notifications = []
+    monkeypatch.setattr(bot.notifier, "send_price_drop", lambda *args, **kwargs: sent_notifications.append(kwargs))
+
+    # New scraped product with price drop to 22000 TL
+    scraped = ParsedProduct(
+        url="https://vatan.com/p_9800",
+        title="AMD Ryzen 7 9800X3D İşlemci",
+        normal_price=22000.0,
+        is_in_stock=True,
+    )
+
+    stats = {"price_drops": 0, "new_products": 0, "restocks": 0, "scanned_products": 0}
+    bot._process_product(scraped, category="İşlemci", stats=stats, is_detail_page=True)
+
+    assert len(called_akakce) == 1, "verify_product_price should be called when price drop alert is triggered"
+    assert len(sent_notifications) == 1, "send_price_drop should be called"
+    assert sent_notifications[0].get("akakce_benchmark") is not None
+    assert sent_notifications[0]["akakce_benchmark"]["lowest_price"] == 22795.78
+
+
+
