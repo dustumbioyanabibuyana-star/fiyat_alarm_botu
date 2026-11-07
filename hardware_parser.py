@@ -9,7 +9,7 @@ değişikliklerini (drift) tespit eder.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 def _extract_gpu(text: str) -> Optional[str]:
@@ -314,6 +314,77 @@ def detect_hardware_drift(
 
     drift = len(changes) > 0
     return drift, changes
+
+
+def is_prebuilt_system(
+    title: str,
+    category: str = "",
+    hardware_spec: Optional[Union[Dict[str, Any], str]] = None,
+) -> bool:
+    """
+    Belirtilen ürünün bir Hazır Sistem / OEM Paket / Masaüstü Bilgisayar (prebuilt PC)
+    olup olmadığını tespit eder.
+
+    Hazır sistemler mağazaya özel toplama bilgisayarlardır (İtopya OEM Paket, İncehesap
+    Hazır Sistem vb.). Standart tekil donanım bileşeni olmadıkları için Akakçe veya
+    harici pazaryerlerinde doğrudan ürün modeli olarak listelenmezler ve tekil bir
+    parçanın (örn: RTX 5070 ekran kartı) fiyatıyla kıyaslanamazlar.
+    """
+    cat_lower = (category or "").lower().strip()
+    title_lower = (title or "").lower().strip()
+
+    # 1. Dizüstü / Laptop ise hazır masaüstü sistem değildir
+    laptop_keywords = ["laptop", "notebook", "dizüstü", "dizustu"]
+    if any(l in cat_lower for l in laptop_keywords) or any(l in title_lower for l in laptop_keywords):
+        return False
+
+    # 2. Kategori kontrolleri
+    prebuilt_cats = [
+        "hazır sistem", "hazir sistem", "oem paket", "oem sistem",
+        "oyun bilgisayarı", "oyuncu bilgisayarı", "masaüstü", "masaustu",
+        "gaming pc", "toplama bilgisayar",
+    ]
+    if any(k in cat_lower for k in prebuilt_cats):
+        return True
+
+    # 3. Başlık anahtar kelime kontrolleri
+    prebuilt_keywords = [
+        "oem paket", "oem sistem", "hazır sistem", "hazir sistem",
+        "gaming pc", "oyuncu pc", "masaüstü pc", "oyuncu bilgisayarı",
+        "masaüstü bilgisayar", "toplama bilgisayar", "oyun bilgisayarı",
+        "gaming kasa /", "oyuncu kasası /",
+    ]
+    if any(k in title_lower for k in prebuilt_keywords):
+        return True
+
+    # 4. Mağazaların özel hazır sistem adlandırma desenleri (DH-ANT, DRAGON, PLANET, BLADE, TECHNOPAT vb.)
+    if re.search(
+        r'\b(?:DH-[A-Z0-9]+|DRAGON-[A-Z0-9]+|TECHNOPAT-[A-Z0-9]+|PLANET-[A-Z0-9]+|BLADE-[A-Z0-9]+|VOK-[A-Z0-9]+|ELRAENN-[A-Z0-9]+|MODART-[A-Z0-9]+|FREKANS-[A-Z0-9]+|GOAT-[A-Z0-9]+)\b\s*/',
+        title,
+        re.IGNORECASE,
+    ):
+        return True
+
+    # 5. Çoklu donanım bileşeni tespiti (Hem bağımsız GPU hem CPU içeriyorsa bu bir sistemdir)
+    spec_dict: Dict[str, Any] = {}
+    if isinstance(hardware_spec, dict):
+        spec_dict = hardware_spec
+    elif isinstance(hardware_spec, str) and hardware_spec.strip():
+        try:
+            import json
+            parsed = json.loads(hardware_spec)
+            if isinstance(parsed, dict):
+                spec_dict = parsed
+        except Exception:
+            spec_dict = {}
+
+    if not spec_dict and title:
+        spec_dict = extract_hardware_spec(title, category)
+
+    if spec_dict.get("gpu") and spec_dict.get("cpu"):
+        return True
+
+    return False
 
 
 def format_spec_summary(spec: Optional[Dict[str, Any]]) -> str:

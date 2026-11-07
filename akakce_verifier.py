@@ -27,9 +27,34 @@ except ImportError:
 from bs4 import BeautifulSoup
 
 from comparison_links import clean_search_query
-from hardware_parser import extract_hardware_spec
+from hardware_parser import extract_hardware_spec, is_prebuilt_system
 
 logger = logging.getLogger("akakce_verifier")
+
+# Aksesuar anahtar kelimeleri (Münferit ürün ararken aksesuarla eşleşmeyi önler)
+_ACCESSORY_PATTERNS = [
+    "ekran koruyucu", "ekran koruyucu cam", "koruyucu cam", "kılıf", "kilif",
+    "çanta", "canta", "stand", "standı", "standi", "kolu", "askı aparatı", "aski aparati",
+    "kablo", "kablosu", "adaptör", "adaptor", "dönüştürücü", "donusturucu",
+    "termal macun", "thermal paste", "termal pad", "thermal pad",
+    "bracket", "braket", "tutucu", "holder", "riser", "fan çoklayıcı", "splitter",
+    "su bloğu", "water block", "backplate", "arka plaka",
+]
+
+
+def extract_model_identifiers(query: str) -> List[str]:
+    """
+    Sorgudan model kodlarını çıkarır (örn: '55P8K', 'MS27UC', '271QRX', 'XG27WCS', '9800X3D').
+    Sadece harf-rakam kombinasyonlarını seçer; '144hz', '1ms', '55inc' gibi ölçü birimlerini eler.
+    """
+    tokens = re.findall(r'\b[A-Za-z0-9\-_]{3,20}\b', query)
+    codes = []
+    unit_pattern = re.compile(r'^\d+(?:hz|ms|gb|tb|inç|inc|cm|w|k)$', re.IGNORECASE)
+    for t in tokens:
+        if re.search(r'\d', t) and re.search(r'[A-Za-z]', t):
+            if not unit_pattern.match(t):
+                codes.append(t.upper())
+    return codes
 
 
 def _safe_float_price(price_str: str) -> Optional[float]:
@@ -101,17 +126,24 @@ def _matches_model_guard(item_title: str, target_model: str) -> bool:
 
 def parse_akakce_search_html(
     html: str,
-    target_model: str = ""
+    target_model: str = "",
+    query: str = "",
 ) -> Optional[Dict[str, Any]]:
     """
-    Akakçe arama sayfası HTML'ini ayrıştırır, donanım modeli kalkanından geçen
-    en ucuz ürünü, fiyatını, satıcı sayısını ve doğrudan linkini döndürür.
+    Akakçe arama sayfası HTML'ini ayrıştırır, donanım modeli kalkanından ve
+    aksesuar filtresinden geçen en ucuz ürünü, fiyatını, satıcı sayısını ve doğrudan linkini döndürür.
     """
     if not html:
         return None
 
     soup = BeautifulSoup(html, "html.parser")
     candidates: List[Dict[str, Any]] = []
+
+    # Orijinal sorgunun kendisi aksesuar aramıyorsa, arama sonuçlarındaki aksesuarları filtrele
+    q_lower = (query or "").lower()
+    is_query_accessory = any(ak in q_lower for ak in ["kılıf", "kilif", "ekran koruyucu", "koruyucu", "stand", "braket", "bracket", "kablo", "adaptör", "adaptor"])
+
+    model_codes = extract_model_identifiers(query) if (query and not target_model) else []
 
     for li in soup.select("li"):
         price_tag = li.select_one(".pt_v8, .price, .pr_v8, span.pt")
@@ -128,13 +160,29 @@ def parse_akakce_search_html(
         if not item_title:
             continue
 
+        item_title_lower = item_title.lower()
+
+        # 1. Aksesuar Kalkanı (Ana ürün yerine kılıf / ekran koruyucu / braket eşleşmesini önle)
+        if not is_query_accessory and any(ap in item_title_lower for ap in _ACCESSORY_PATTERNS):
+            continue
+
         href = link_tag.get("href", "")
         if not href or href.startswith("javascript:") or href == "#":
             continue
 
-        # Model eşleşme kontrolü
-        if target_model and not _matches_model_guard(item_title, target_model):
-            continue
+        # 2. Model eşleşme kontrolü
+        if target_model:
+            if not _matches_model_guard(item_title, target_model):
+                continue
+        elif model_codes:
+            # Model kodu tespit edildiyse (örn: '55P8K', 'MS27UC', '271QRX'), Akakçe başlığında en az biri bulunmalıdır
+            code_matched = any(
+                re.search(r'\b' + re.escape(c) + r'\b', item_title, re.IGNORECASE) or
+                c.lower().replace("-", "") in item_title_lower.replace("-", "")
+                for c in model_codes
+            )
+            if not code_matched:
+                continue
 
         seller_count = _extract_seller_count(raw_price) or _extract_seller_count(li.get_text())
 
@@ -175,8 +223,17 @@ def build_akakce_search_query(
     """
     Ürün başlığı, kategori ve donanım özelliklerinden Akakçe arama sorgusu,
     hedef model (target_model) ve önbellek anahtarını (search_key) üretir.
+    Hazır sistemler ve OEM paketler için boş değerler döner (Akakçe'de tekil model olarak yer almazlar).
     Döndürür: (search_query, target_model, search_key)
     """
+    # 1. Hazır Sistem / OEM Paket kontrolü
+    if is_prebuilt_system(title, category, hardware_spec):
+        return "", "", ""
+
+    cat_lower = (category or "").lower()
+    title_lower = (title or "").lower()
+    is_laptop = any(l in cat_lower or l in title_lower for l in ["laptop", "notebook", "dizüstü", "dizustu"])
+
     spec_dict: Dict[str, Any] = {}
     if isinstance(hardware_spec, dict):
         spec_dict = hardware_spec
@@ -192,12 +249,14 @@ def build_akakce_search_query(
         spec_dict = extract_hardware_spec(title, category)
 
     target_model = ""
-    if spec_dict.get("model"):
-        target_model = str(spec_dict["model"]).strip()
-    elif spec_dict.get("gpu"):
-        target_model = str(spec_dict["gpu"]).strip()
-    elif spec_dict.get("cpu"):
-        target_model = str(spec_dict["cpu"]).strip()
+    if not is_laptop:
+        # Sadece münferit donanım veya monitör ise model/gpu/cpu kullan
+        if spec_dict.get("model"):
+            target_model = str(spec_dict["model"]).strip()
+        elif spec_dict.get("gpu"):
+            target_model = str(spec_dict["gpu"]).strip()
+        elif spec_dict.get("cpu"):
+            target_model = str(spec_dict["cpu"]).strip()
 
     clean_q = clean_search_query(title, category=category)
     clean_q = re.sub(r'\b(islemci|işlemci|ekran karti|ekran kartı)\b', ' ', clean_q, flags=re.IGNORECASE)
@@ -223,10 +282,16 @@ def verify_product_price(
 ) -> Optional[Dict[str, Any]]:
     """
     Ürünün Akakçe piyasa taban fiyatını sorgular.
+    Hazır sistemler ve OEM paketler doğrudan elenir (Akakçe'de listelenemezler).
     Önce SQLite önbelleğine bakar (2 saat TTL). Önbellek yoksa canlı sorgu yapar.
     Hata anında (timeout, HTTP ban) `None` döner ve botu asla aksatmaz (Fail-Safe).
     """
     try:
+        # Hazır Sistem / OEM Paket kontrolü - Akakçe'de yer almazlar, sorgulanamaz
+        if is_prebuilt_system(title, category, hardware_spec):
+            logger.debug(f"[AkakceVerifier] Hazir Sistem / OEM Paket tespit edildi, Akakce sorgusu pas gecildi: {title}")
+            return None
+
         search_query, target_model, search_key = build_akakce_search_query(title, category, hardware_spec)
         if not search_key:
             return None
@@ -275,7 +340,7 @@ def verify_product_price(
             return None
 
         # 3. HTML ayrıştırma ve model koruması
-        parsed = parse_akakce_search_html(resp.text, target_model=target_model)
+        parsed = parse_akakce_search_html(resp.text, target_model=target_model, query=search_query)
         if not parsed:
             logger.debug(f"[AkakceVerifier] Eslesen Akakce urunu bulunamadi: {search_query} (Hedef: {target_model})")
             return None

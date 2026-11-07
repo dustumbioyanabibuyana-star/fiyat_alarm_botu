@@ -368,4 +368,103 @@ def test_format_price_drop_message_includes_akakce_in_piyasa():
     assert "💡 <b>Piyasa:</b>" in msg
 
 
+def test_is_prebuilt_system_detection():
+    """Verifies that OEM prebuilt PCs and store bundles are properly detected."""
+    from hardware_parser import is_prebuilt_system, extract_hardware_spec
+
+    # 1. Retailer OEM Packages & Gaming PCs
+    dh_ant = "DH-ANT /INTEL Core Ultra 5 250KF Plus/ GIGABYTE GeForce RTX 5070 12GB / 16GB DDR5 / 500GB M.2 SSD / OEM PAKET"
+    assert is_prebuilt_system(dh_ant, "OEM Paketler") is True
+    assert is_prebuilt_system("DRAGON-5090 V2 /AMD Ryzen 9 9900X3D/ MSI GeForce RTX 5080 16GB / OEM PAKET", "OEM Paket") is True
+    assert is_prebuilt_system("PLANET-WARRIOR / AMD Ryzen 5 7500F / ASUS RTX 4070 SUPER / GAMING PC", "Hazır Sistem") is True
+
+    # 2. Standalone components must NOT be prebuilts
+    assert is_prebuilt_system("AMD Ryzen 7 9800X3D Sekiz Çekirdek 4.7 GHz İşlemci", "İşlemci") is False
+    assert is_prebuilt_system("Gigabyte GeForce RTX 5070 Windforce OC 12GB Ekran Kartı", "Ekran Kartı") is False
+    assert is_prebuilt_system("MSI MPG 271QRX QD-OLED 360Hz Gaming Monitor", "Monitör") is False
+
+    # 3. Laptops must NOT be classified as prebuilt desktop systems
+    laptop_title = "Asus ROG Strix G16 G614JIR-N4003 Intel Core i9 14900HX 32GB 1TB SSD RTX 4070 FreeDOS Gaming Laptop"
+    assert is_prebuilt_system(laptop_title, "Laptop") is False
+
+
+def test_prebuilt_system_akakce_query_and_verify_skipped():
+    """Verifies that Akakçe querying and verification are strictly bypassed for prebuilt OEM PCs."""
+    from akakce_verifier import build_akakce_search_query, verify_product_price
+
+    dh_ant = "DH-ANT /INTEL Core Ultra 5 250KF Plus/ GIGABYTE GeForce RTX 5070 12GB / 16GB DDR5 / 500GB M.2 SSD / OEM PAKET"
+    q, tm, sk = build_akakce_search_query(dh_ant, "OEM Paketler")
+    assert q == "" and tm == "" and sk == "", "Prebuilt system should return empty search query"
+
+    res = verify_product_price(dh_ant, "OEM Paketler", 124433.62)
+    assert res is None, "verify_product_price must return None for prebuilt PC"
+
+
+def test_prebuilt_system_keyboard_does_not_hijack_akakce_link():
+    """Verifies that prebuilt PCs do not have Akakçe link hijacked to a single GPU model page, and include GPU/CPU buttons."""
+    from notifier import TelegramNotifier
+    from hardware_parser import extract_hardware_spec
+
+    notifier = TelegramNotifier()
+    title = "DH-ANT /INTEL Core Ultra 5 250KF Plus/ GIGABYTE GeForce RTX 5070 12GB / 16GB DDR5 / 500GB M.2 SSD / OEM PAKET"
+    spec = extract_hardware_spec(title, "OEM Paketler")
+
+    kbd = notifier.create_deal_keyboard(
+        product_url="https://itopya.com/p",
+        product_id=1,
+        title=title,
+        category="OEM Paketler",
+        hardware_spec=spec,
+        akakce_benchmark=None,
+    )
+
+    all_buttons = [b for row in kbd["inline_keyboard"] for b in row]
+    akakce_btn = next((b for b in all_buttons if b["text"] == "🔍 Akakçe"), None)
+    assert akakce_btn is not None
+    assert "rtx-5070" not in akakce_btn["url"].lower(), "Akakçe button must NOT link to a single GPU part page"
+    assert any("RTX 5070" in b["text"] for b in all_buttons), "GPU reference button should be present"
+    assert any("Core Ultra 5" in b["text"] for b in all_buttons), "CPU reference button should be present"
+
+
+def test_parse_akakce_search_html_accessory_filtered():
+    """Verifies that accessories (screen protectors, cables) are ignored when searching for TV/monitors."""
+    from akakce_verifier import parse_akakce_search_html
+
+    html_with_accessory = """
+    <div id="APL">
+      <ul>
+        <li>
+          <a href="/tv-ekran-koruyucu/en-ucuz-nunamax-43-109-ekran-fiyati,837669949.html" title="Nunamax 43'' 109 EKRAN TV EKRAN KORUYUCU">
+            Nunamax 43'' 109 EKRAN TV EKRAN KORUYUCU
+          </a>
+          <span class="pt_v8">849,15 TL+1 FİYAT</span>
+        </li>
+      </ul>
+    </div>
+    """
+    res = parse_akakce_search_html(html_with_accessory, query="TCL 55P8K 55 inç UHD Google Smart QLED TV")
+    assert res is None, "Accessory screen protector must be filtered out when searching for a TV"
+
+
+def test_parse_akakce_search_html_model_code_enforced():
+    """Verifies that unrelated products (like a TCL TV) are rejected when searching for monitor MS27UC."""
+    from akakce_verifier import parse_akakce_search_html
+
+    html_mismatch = """
+    <div id="APL">
+      <ul>
+        <li>
+          <a href="/televizyon/tcl-50p7l.html" title="TCL 50P7L Premium 4K Ultra HD 50 Ekran Uydu Alıcılı Google Smart QLED TV">
+            TCL 50P7L Premium 4K Ultra HD 50" 127 Ekran Uydu Alıcılı Google Smart QLED TV
+          </a>
+          <span class="pt_v8">22.309,03 TL+23 FİYAT</span>
+        </li>
+      </ul>
+    </div>
+    """
+    res = parse_akakce_search_html(html_mismatch, query="ASUS ZenScreen Smart MS27UC 27 60Hz 5ms")
+    assert res is None, "TCL TV must be rejected when searching for ASUS monitor MS27UC"
+
+
+
 

@@ -17,6 +17,11 @@ try:
 except (ImportError, ValueError):
     from comparison_links import generate_comparison_links
 
+try:
+    from fiyat_alarm_botu.hardware_parser import is_prebuilt_system
+except (ImportError, ValueError):
+    from hardware_parser import is_prebuilt_system
+
 logger = logging.getLogger(__name__)
 
 
