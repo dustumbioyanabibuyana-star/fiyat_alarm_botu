@@ -97,12 +97,29 @@ def clean_search_query(title: str, category: str = "") -> str:
     for pattern in _CLUTTER_PATTERNS:
         cleaned = pattern.sub(" ", cleaned)
 
-    # 1b. Kategoriye özel gürültü ve ayraç temizliği
+    # 1b. İşlemci nesil etiketleri (2.Nesil, 13.Nesil vb.)
+    cleaned = re.sub(r'\b\d+\.nesil\b', ' ', cleaned, flags=re.IGNORECASE)
+
+    # 1c. Kategoriye özel gürültü ve ayraç temizliği
     if category:
         cat_lower = category.lower().strip()
         if "monit" in cat_lower or "ekran" in cat_lower:
             cleaned = re.sub(r'\b(?:oyuncu|gaming)\s*monit[öo]r(?:[üu])?\b', ' ', cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r'\bmonit[öo]r(?:[üu])?\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d+(?:\.\d+)?\s*(?:ms|mprt)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d+\s*hz\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:wqhd|qhd|uhd|fhd|2k|4k)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:ips|va|qd-oled|oled|curved|kavisli|pivot|fast\s*va|rapid\s*ips)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d+(?:[.,]\d+)?\s*(?:"|\'\'|inç|inc)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:beyaz|siyah)\b', ' ', cleaned, flags=re.IGNORECASE)
+
+        if "tv" in cat_lower or "televizyon" in cat_lower:
+            cleaned = re.sub(r'\b\d+\s*cm\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:uydu\s*al[ıi]c[ıi]l[ıi]|google\s*smart|smart\s*tv|google\s*tv|vidaa|titanos|webos\d*)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:sqd|miniled|mini-led|qled|hi-qled|frameless|dolby\s*vision|ambilight(?:\s*tv)?|ai\s*sihirli\s*kumanda|hdr\d*)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d+(?:[.,]\d+)?\s*(?:"|\'\'|inç|inc)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:4k\s*uhd|uhd|oled\s*evo)\b', ' ', cleaned, flags=re.IGNORECASE)
+
         # Kategori aktifken tırnak ve eğik çizgileri temizle
         cleaned = cleaned.replace('"', ' ').replace("'", ' ').replace('/', ' ').replace('\\', ' ')
 

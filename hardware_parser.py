@@ -316,6 +316,42 @@ def detect_hardware_drift(
     return drift, changes
 
 
+def is_laptop(title: str, category: str = "") -> bool:
+    """
+    Belirtilen ürünün bir dizüstü bilgisayar / laptop olup olmadığını tespit eder.
+    Vatan Bilgisayar gibi mağazalar laptopları 'Oyun Bilgisayarı' altına koyup
+    başlıkta 'laptop' kelimesi yerine '16inc', '15.6inc', '14inc', '240H' gibi
+    ekran ve mobil işlemci kodları kullanır.
+    """
+    cat_lower = (category or "").lower().strip()
+    title_lower = (title or "").lower().strip()
+
+    # 1. Doğrudan kelime kontrolü
+    if any(l in cat_lower or l in title_lower for l in ["laptop", "notebook", "dizüstü", "dizustu", "macbook"]):
+        return True
+
+    # 2. Ekran boyutu (inc / inç / ") göstergesi (Masaüstü kasalarda ekran boyutu yer almaz)
+    has_screen_size = bool(re.search(r'\b(?:13|14|15|16|17|18)(?:[.,]\d+)?\s*(?:inc|inç|")', title, re.IGNORECASE))
+
+    # 3. Mobil işlemci kodları (HX, HS, H, U veya Core Ultra H veya Ryzen AI)
+    has_mobile_cpu = bool(re.search(r'\b\d{3,5}(?:HX|HS|H|U)\b', title, re.IGNORECASE) or re.search(r'\bRyzen\s+AI\b', title, re.IGNORECASE))
+
+    # 4. Tanınmış laptop serileri
+    laptop_families = [
+        "nitro", "legion", "zephyrus", "strix scar", "tuf gaming f", "tuf gaming a",
+        "katana", "crosshair", "victus", "omen", "predator", "loq", "cyborg",
+        "vivobook", "zenbook", "ideapad", "thinkpad", "pavilion", "aspire", "swift"
+    ]
+    has_laptop_family = any(fam in title_lower for fam in laptop_families)
+
+    if has_screen_size and (has_mobile_cpu or has_laptop_family):
+        return True
+    if has_mobile_cpu and has_laptop_family:
+        return True
+
+    return False
+
+
 def is_prebuilt_system(
     title: str,
     category: str = "",
@@ -334,8 +370,7 @@ def is_prebuilt_system(
     title_lower = (title or "").lower().strip()
 
     # 1. Dizüstü / Laptop ise hazır masaüstü sistem değildir
-    laptop_keywords = ["laptop", "notebook", "dizüstü", "dizustu"]
-    if any(l in cat_lower for l in laptop_keywords) or any(l in title_lower for l in laptop_keywords):
+    if is_laptop(title, category):
         return False
 
     # 2. Kategori kontrolleri

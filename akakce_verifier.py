@@ -27,7 +27,7 @@ except ImportError:
 from bs4 import BeautifulSoup
 
 from comparison_links import clean_search_query
-from hardware_parser import extract_hardware_spec, is_prebuilt_system
+from hardware_parser import extract_hardware_spec, is_prebuilt_system, is_laptop
 
 logger = logging.getLogger("akakce_verifier")
 
@@ -146,7 +146,7 @@ def parse_akakce_search_html(
     model_codes = extract_model_identifiers(query) if (query and not target_model) else []
 
     for li in soup.select("li"):
-        price_tag = li.select_one(".pt_v8, .price, .pr_v8, span.pt")
+        price_tag = li.select_one(".pt_v9, .pt_v8, .pb_v8, .price, .pr_v8, .pr_v9, span[class*='pt_'], span[class*='pr_'], span.pt")
         link_tag = li.select_one("a[href*='fiyati,'], a[href*='.html'], a")
         if not price_tag or not link_tag:
             continue
@@ -232,7 +232,7 @@ def build_akakce_search_query(
 
     cat_lower = (category or "").lower()
     title_lower = (title or "").lower()
-    is_laptop = any(l in cat_lower or l in title_lower for l in ["laptop", "notebook", "dizüstü", "dizustu"])
+    is_laptop_product = is_laptop(title, category)
 
     spec_dict: Dict[str, Any] = {}
     if isinstance(hardware_spec, dict):
@@ -249,7 +249,7 @@ def build_akakce_search_query(
         spec_dict = extract_hardware_spec(title, category)
 
     target_model = ""
-    if not is_laptop:
+    if not is_laptop_product:
         # Sadece münferit donanım veya monitör ise model/gpu/cpu kullan
         if spec_dict.get("model"):
             target_model = str(spec_dict["model"]).strip()
