@@ -541,19 +541,24 @@ class TelegramNotifier:
             med = self.format_price(fake_analysis.get("median_price"))
             message += f"\n\n⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı | Mağaza medyanı: <b>{med}</b>"
 
+        market_parts = []
+        if akakce_benchmark and akakce_benchmark.get("lowest_price"):
+            ak_p = float(akakce_benchmark["lowest_price"])
+            ak_s = int(akakce_benchmark.get("seller_count", 1))
+            market_parts.append(f"Akakçe: {self.format_price(ak_p)} ({ak_s} satıcı)")
+
         if cross_store_matches:
             # Filter out crazy dropshipper/marketplace outliers (e.g. >1.35x of baseline price)
             bench = old_price if old_price > 0 else new_price
-            valid_matches = []
             for m in cross_store_matches:
                 if not isinstance(m, dict):
                     continue
                 m_price = _safe_price(m.get("price"))
                 if m_price is not None and (bench <= 0 or m_price <= bench * 1.35):
-                    valid_matches.append(m)
-            if valid_matches:
-                market_parts = [f"{html.escape(str(m['store']), quote=False)}: {self.format_price(m['price'])}" for m in valid_matches]
-                message += f"\n\n💡 <b>Piyasa:</b> " + " | ".join(market_parts)
+                    market_parts.append(f"{html.escape(str(m['store']), quote=False)}: {self.format_price(m['price'])}")
+
+        if market_parts:
+            message += f"\n\n💡 <b>Piyasa:</b> " + " | ".join(market_parts)
 
         return message
 

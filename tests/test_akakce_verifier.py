@@ -338,4 +338,34 @@ def test_main_process_product_akakce_integration(temp_db, monkeypatch):
     assert sent_notifications[0]["akakce_benchmark"]["lowest_price"] == 22795.78
 
 
+def test_format_price_drop_message_includes_akakce_in_piyasa():
+    """Verifies that format_price_drop_message includes Akakçe lowest price in Piyasa section."""
+    from notifier import TelegramNotifier
+
+    notifier = TelegramNotifier()
+    prod = {
+        "id": 1,
+        "title": "AMD Ryzen 7 9800X3D İşlemci",
+        "url": "https://vatan.com/p",
+        "store": "Vatan",
+        "category": "İşlemci",
+    }
+    akakce_bench = {
+        "lowest_price": 22795.78,
+        "seller_count": 122,
+        "direct_url": "https://akakce.com/islemci/9800x3d.html",
+        "is_cheaper_than_store": False,
+        "is_store_lowest": True,
+    }
+
+    msg = notifier.format_price_drop_message(
+        product=prod,
+        old_price=26000.0,
+        new_price=22000.0,
+        akakce_benchmark=akakce_bench,
+    )
+    assert "Akakçe: 22.795,78 TL (122 satıcı)" in msg
+    assert "💡 <b>Piyasa:</b>" in msg
+
+
 

@@ -212,6 +212,9 @@ def analyze_discount(
     elif akakce_benchmark and akakce_benchmark.get("is_store_lowest"):
         akakce_lowest = _safe_price(akakce_benchmark.get("lowest_price"))
         compact_badge = f"🏆 <b>TÜM PİYASANIN EN UCUZU (AKAKÇE REKORU):</b> Akakçe dahil piyasa tabanından daha ucuz! (Piyasa dip: {format_price_tr(akakce_lowest)})"
+    elif akakce_benchmark and akakce_benchmark.get("lowest_price") and not is_fake:
+        akakce_lowest = _safe_price(akakce_benchmark.get("lowest_price"))
+        compact_badge = f"✅ <b>PİYASAYLA UYUMLU:</b> Akakçe dip seviyesinde ({format_price_tr(akakce_lowest)})"
     elif is_fake:
         diff = new_price - median_price
         if diff > 0.01:
