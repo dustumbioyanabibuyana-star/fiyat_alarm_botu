@@ -245,6 +245,21 @@ class Database:
                 );
             """)
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_alerted_targets_lookup ON alerted_targets(url, keyword);")
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS market_benchmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    search_key TEXT UNIQUE NOT NULL,
+                    canonical_model TEXT NOT NULL,
+                    lowest_price REAL NOT NULL,
+                    seller_count INTEGER DEFAULT 1,
+                    direct_url TEXT DEFAULT '',
+                    source TEXT DEFAULT 'akakce',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_market_benchmarks_key ON market_benchmarks(search_key);")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_market_benchmarks_updated ON market_benchmarks(updated_at);")
             conn.commit()
 
     def record_history(
@@ -1129,3 +1144,87 @@ class Database:
             cursor.execute("SELECT COUNT(*) FROM products;")
             row = cursor.fetchone()
             return int(row[0]) if row else 0
+
+    def get_market_benchmark(
+        self,
+        search_key: str,
+        max_age_hours: float = 2.0
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Retrieves cached market benchmark if it exists and is within max_age_hours.
+        Returns dict with canonical_model, lowest_price, seller_count, direct_url, source or None.
+        """
+        key_norm = search_key.strip().lower()
+        query = """
+            SELECT search_key, canonical_model, lowest_price, seller_count, direct_url, source, updated_at
+            FROM market_benchmarks
+            WHERE search_key = ?
+        """
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, (key_norm,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+
+            search_k, model, price, sellers, url, source, updated_at_str = (
+                row["search_key"], row["canonical_model"], row["lowest_price"],
+                row["seller_count"], row["direct_url"], row["source"], row["updated_at"]
+            )
+            # Check TTL
+            if updated_at_str:
+                try:
+                    updated_dt = None
+                    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"):
+                        try:
+                            updated_dt = datetime.strptime(str(updated_at_str).split("+")[0], fmt)
+                            break
+                        except ValueError:
+                            pass
+                    if updated_dt:
+                        age_hours = (datetime.now() - updated_dt).total_seconds() / 3600.0
+                        if age_hours > max_age_hours:
+                            return None
+                except Exception:
+                    pass
+
+            return {
+                "search_key": search_k,
+                "canonical_model": model,
+                "lowest_price": float(price),
+                "seller_count": int(sellers or 1),
+                "direct_url": str(url or ""),
+                "source": str(source or "akakce"),
+                "updated_at": str(updated_at_str),
+            }
+
+    def save_market_benchmark(
+        self,
+        search_key: str,
+        canonical_model: str,
+        lowest_price: float,
+        direct_url: str = "",
+        seller_count: int = 1,
+        source: str = "akakce"
+    ) -> None:
+        """
+        Inserts or updates market benchmark cache entry.
+        """
+        key_norm = search_key.strip().lower()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        query = """
+            INSERT INTO market_benchmarks (search_key, canonical_model, lowest_price, seller_count, direct_url, source, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(search_key) DO UPDATE SET
+                canonical_model = excluded.canonical_model,
+                lowest_price = excluded.lowest_price,
+                seller_count = excluded.seller_count,
+                direct_url = excluded.direct_url,
+                source = excluded.source,
+                updated_at = excluded.updated_at
+        """
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, (key_norm, canonical_model, float(lowest_price), int(seller_count), str(direct_url), str(source), now_str))
+            conn.commit()
+
