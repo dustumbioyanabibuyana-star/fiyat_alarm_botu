@@ -7,6 +7,7 @@ record lowest prices, new product discoveries, and restock alerts.
 import html
 import json
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Union
 import requests
@@ -19,6 +20,15 @@ except (ImportError, ValueError):
 logger = logging.getLogger(__name__)
 
 
+def _safe_price(val: Any) -> Optional[float]:
+    """Safely converts price to positive float, returning None for non-numeric, zero, or negative values."""
+    try:
+        f = float(val)
+        return f if f > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
 class TelegramNotifier:
     """Sends structured HTML notification messages to a configured Telegram chat."""
 
@@ -28,17 +38,24 @@ class TelegramNotifier:
         chat_id: Optional[str] = None,
         session: Optional[requests.Session] = None,
         retry_delay: float = 1.0,
+        dry_run: bool = False,
     ) -> None:
         self.bot_token = (bot_token or "").strip()
         self.chat_id = str(chat_id or "").strip()
         self.session = session or requests.Session()
         self.retry_delay = retry_delay
+        self.dry_run = dry_run
+        self.sent_messages: List[Dict[str, Any]] = []
 
     def is_configured(self) -> bool:
         """
         Validates if bot_token and chat_id are present and not default placeholders.
         Returns False if either is empty or contains placeholder identifiers like 'YOUR_'.
+        In dry_run mode, returns True unconditionally to permit safe testing without credentials.
         """
+        if self.dry_run:
+            return True
+
         if not self.bot_token or not self.chat_id:
             return False
 
@@ -52,6 +69,30 @@ class TelegramNotifier:
             return False
 
         return True
+
+    @staticmethod
+    def _truncate_html_safely(text: str, max_len: int = 4000) -> str:
+        """Truncates text safely without slicing inside open HTML tags or entity sequences."""
+        if not text or len(text) <= max_len:
+            return text
+
+        cutoff = max_len - 80
+        safe_cut = text[:cutoff].rfind("\n")
+        if safe_cut < cutoff // 2:
+            safe_cut = text[:cutoff].rfind(" ")
+        if safe_cut < cutoff // 2:
+            safe_cut = cutoff
+
+        truncated = text[:safe_cut]
+
+        # Balance common open tags
+        for tag in ["b", "i", "s", "u", "code", "a"]:
+            open_count = len(re.findall(rf"<{tag}(?:\s+[^>]*)?>", truncated, re.IGNORECASE))
+            close_count = len(re.findall(rf"</{tag}>", truncated, re.IGNORECASE))
+            if open_count > close_count:
+                truncated += f"</{tag}>" * (open_count - close_count)
+
+        return truncated + "\n\n<i>...(mesaj sınırı nedeniyle kısaltıldı)</i>"
 
     @staticmethod
     def format_price(price: Optional[Union[int, float]]) -> str:
@@ -85,20 +126,43 @@ class TelegramNotifier:
         """Returns clean formatted HTML badge for retail vs marketplace seller."""
         if not seller:
             return ""
-        st_lower = store.lower()
-        se_lower = seller.lower()
+        st_lower = store.lower().strip()
+        se_lower = seller.lower().strip()
+
         if "hepsiburada" in st_lower:
             if se_lower == "hepsiburada":
                 return "\n🏪 <b>Satıcı:</b> Hepsiburada (Resmi Satıcı) ✅"
             return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+
         if "amazon" in st_lower:
-            if "amazon" in se_lower:
+            if se_lower in ["amazon", "amazon.com.tr", "amazon germany", "amazon us", "amazon eu"]:
                 return "\n🏪 <b>Satıcı:</b> Amazon (Resmi Satıcı) ✅"
             return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+
         if "trendyol" in st_lower:
-            if "trendyol" in se_lower:
+            if se_lower == "trendyol":
                 return "\n🏪 <b>Satıcı:</b> Trendyol (Resmi Satıcı) ✅"
             return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+
+        if "n11" in st_lower:
+            if se_lower == "n11":
+                return "\n🏪 <b>Satıcı:</b> N11 (Resmi Satıcı) ✅"
+            return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+
+        if "idefix" in st_lower:
+            if se_lower == "idefix":
+                return "\n🏪 <b>Satıcı:</b> Idefix (Resmi Satıcı) ✅"
+            return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+
+        if "teknosa" in st_lower:
+            if se_lower == "teknosa":
+                return "\n🏪 <b>Satıcı:</b> Teknosa (Resmi Satıcı) ✅"
+            return f"\n⚠️ <b>Satıcı:</b> {html.escape(seller)} (Pazaryeri Satıcısı)"
+
+        # Suppress redundant badge when seller equals store name (e.g. Vatan Bilgisayar on Vatan)
+        if se_lower == st_lower:
+            return ""
+
         return f"\n🏪 <b>Satıcı:</b> {html.escape(seller)}"
 
     def _extract_product_info(self, product: Any) -> Dict[str, Any]:
@@ -155,15 +219,26 @@ class TelegramNotifier:
         """
         Sends an HTML or Markdown message to the configured Telegram chat.
         Catches connection errors gracefully without raising exceptions.
+        In dry_run mode, captures the payload into self.sent_messages without network I/O.
         """
+        if self.dry_run:
+            self.sent_messages.append({
+                "type": "message",
+                "text": text,
+                "parse_mode": parse_mode,
+                "disable_web_page_preview": disable_web_page_preview,
+                "reply_markup": reply_markup,
+                "timestamp": time.time(),
+            })
+            logger.info(f"[DRY-RUN] Intercepted Telegram message: {text[:80]}...")
+            return True
+
         if not self.is_configured():
             logger.warning("TelegramNotifier is not configured. Message sending skipped.")
             return False
 
         endpoint = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
-        safe_text = text
-        if safe_text and len(safe_text) > 4000:
-            safe_text = safe_text[:3920] + "\n\n<i>...(mesaj sınırı nedeniyle kısaltıldı)</i>"
+        safe_text = self._truncate_html_safely(text, max_len=4000)
 
         payload = {
             "chat_id": self.chat_id,
@@ -212,7 +287,23 @@ class TelegramNotifier:
         """
         Sends an image (PNG/JPEG) with optional caption and inline keyboard to Telegram.
         Supports photo_bytes or photo (bytes, file-like, or URL string).
+        In dry_run mode, captures the payload into self.sent_messages without network I/O.
         """
+        safe_caption = self._truncate_html_safely(caption, max_len=1000) if caption else ""
+
+        if self.dry_run:
+            self.sent_messages.append({
+                "type": "photo",
+                "photo_bytes": photo_bytes,
+                "photo": photo,
+                "caption": safe_caption,
+                "parse_mode": parse_mode,
+                "reply_markup": reply_markup,
+                "timestamp": time.time(),
+            })
+            logger.info(f"[DRY-RUN] Intercepted Telegram photo: {safe_caption[:80]}...")
+            return True
+
         if not self.is_configured():
             logger.warning("TelegramNotifier is not configured. Photo sending skipped.")
             return False
@@ -220,7 +311,7 @@ class TelegramNotifier:
         endpoint = f"https://api.telegram.org/bot{self.bot_token}/sendPhoto"
         data: Dict[str, Any] = {
             "chat_id": self.chat_id,
-            "caption": caption,
+            "caption": safe_caption,
             "parse_mode": parse_mode,
         }
         if reply_markup:
@@ -261,15 +352,50 @@ class TelegramNotifier:
                     return False
         return False
 
+    def edit_message_reply_markup(
+        self,
+        chat_id: Union[int, str],
+        message_id: int,
+        reply_markup: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Edits the inline keyboard of an existing message."""
+        if self.dry_run:
+            self.sent_messages.append({
+                "type": "edit_reply_markup",
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "reply_markup": reply_markup,
+                "timestamp": time.time(),
+            })
+            return True
+
+        if not self.is_configured():
+            return False
+
+        endpoint = f"https://api.telegram.org/bot{self.bot_token}/editMessageReplyMarkup"
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+
+        try:
+            resp = self.session.post(endpoint, json=payload, timeout=10)
+            return resp.status_code == 200
+        except Exception as e:
+            logger.error(f"Telegram editMessageReplyMarkup error: {e}")
+            return False
+
     @staticmethod
     def get_alert_tier(saving_tl: float, discount_pct: float) -> int:
         """
         Determines the alert severity tier:
-        - Tier 3: Extreme Glitch / Fiyat Hatası (>= 35% discount OR (saving >= 25,000 TL and discount >= 30%))
+        - Tier 3: Extreme Glitch / Fiyat Hatası (>= 35% discount with saving >= 1,000 TL, OR (saving >= 25,000 TL and discount >= 30%))
         - Tier 2: Hot Deal / Sıcak Fırsat (>= 20% discount OR (saving >= 7,500 TL and discount >= 15%))
         - Tier 1: Standard Deal / Gece İndirimi (all other qualifying drops, e.g. 5% - 19.9%)
         """
-        if discount_pct >= 35.0 or (saving_tl >= 25000.0 and discount_pct >= 30.0):
+        if (discount_pct >= 35.0 and saving_tl >= 1000.0) or (saving_tl >= 25000.0 and discount_pct >= 30.0):
             return 3
         if discount_pct >= 20.0 or (saving_tl >= 7500.0 and discount_pct >= 15.0):
             return 2
@@ -312,7 +438,10 @@ class TelegramNotifier:
                 campaign_badge = f"🎁 <b>{html.escape(camp_str, quote=False)}</b>"
 
         header_lines: List[str] = []
-        if is_glitch:
+        is_fake_discount = bool(fake_analysis and fake_analysis.get("is_fake"))
+        if is_fake_discount:
+            header_lines.append("⚠️ <b>[ŞÜPHELİ / SUNİ İNDİRİM UYARISI]</b>")
+        elif is_glitch:
             header_lines.append("🚨 <b>[OLASI FİYAT HATASI / ACİL KUPON İHTİMALİ]</b>")
             header_lines.append("⚡ <b>YÜKSEK İNDİRİM ORANI TESPİT EDİLDİ</b>")
         elif tier == 3:
@@ -333,35 +462,37 @@ class TelegramNotifier:
         if cross_store_matches:
             cheaper_list = [
                 m for m in cross_store_matches
-                if isinstance(m, dict) and m.get("price") and float(m["price"]) < (new_price - 0.50)
+                if isinstance(m, dict) and _safe_price(m.get("price")) is not None and _safe_price(m.get("price")) <= (new_price + 0.50)
             ]
             if cheaper_list:
                 cheapest_comp = min(cheaper_list, key=lambda m: float(m["price"]))
                 cheaper_competitor_store = cheapest_comp.get("store", "Piyasa")
                 cheaper_competitor_price = float(cheapest_comp["price"])
 
-        if is_all_time_low:
+        if is_all_time_low and not is_fake_discount:
             if cheaper_competitor_store:
-                header_lines.append(f"🏪 <b>{store.upper()} DİP FİYATI</b>")
+                header_lines.append(f"🏪 <b>{html.escape(str(info['store']).upper(), quote=False)} DİP FİYATI</b>")
             else:
                 header_lines.append("🔥 <b>TÜM ZAMANLARIN EN DİP FİYATI (ATL)</b>")
 
         category_str = f" | {html.escape(info['category'], quote=False)}" if info["category"] else ""
         badge_str = f" • {campaign_badge}" if campaign_badge else ""
 
-        price_section = (
-            f"❌ <b>Eski:</b> <s>{self.format_price(old_price)}</s>\n"
-            f"🔥 <b>Yeni:</b> <b>{self.format_price(new_price)}</b> (-{self.format_price(saving_tl)}, %{discount_pct:.1f})"
-        )
-
         if info.get("coupon_discount") and info["coupon_discount"] > 0:
             c_val = info["coupon_discount"]
             c_desc = info.get("coupon_description") or "Kupon İndirimi"
-            price_section += (
-                f"\n🎟️ <b>KUPON:</b> -{self.format_price(c_val)} ({html.escape(c_desc)})"
+            price_section = (
+                f"❌ <b>Eski:</b> <s>{self.format_price(old_price)}</s>\n"
+                f"🔥 <b>Net Fiyat (Kupon Dahil):</b> <b>{self.format_price(new_price)}</b> (-{self.format_price(saving_tl)}, %{discount_pct:.1f})\n"
+                f"🎟️ <b>KUPON Avantajı:</b> -{self.format_price(c_val)} ({html.escape(c_desc)})"
+            )
+        else:
+            price_section = (
+                f"❌ <b>Eski:</b> <s>{self.format_price(old_price)}</s>\n"
+                f"🔥 <b>Yeni:</b> <b>{self.format_price(new_price)}</b> (-{self.format_price(saving_tl)}, %{discount_pct:.1f})"
             )
 
-        # Wooting 80HE and installment logic
+        # Wooting and universal installment logic
         inst_text = info.get("installment_text")
         if inst_text:
             price_section += f"\n💳 <b>Taksit:</b> {inst_text}"
@@ -371,6 +502,14 @@ class TelegramNotifier:
                 price_section += f"\n💳 <b>Taksit:</b> Peşin Fiyatına 3 Taksit ({self.format_price(new_price / 3.0)} / ay)"
             elif "gaming.gen" in st_lower or "laptop.com" in st_lower:
                 price_section += "\n💳 <b>Taksit:</b> Vade farksız taksit yok"
+            elif "trendyol" in st_lower or "hepsiburada" in st_lower:
+                price_section += f"\n💳 <b>Taksit:</b> Peşin Fiyatına 3-6 Taksit ({self.format_price(new_price / 3.0)} / ay)"
+            elif "amazon" in st_lower:
+                price_section += "\n💳 <b>Taksit:</b> Peşin Fiyatına 3-6 Taksit (Prime / Anlaşmalı Kartlar)"
+        elif new_price >= 5000.0 and any(s in store.lower() for s in ["n11", "trendyol", "hepsiburada", "amazon"]):
+            st_lower = store.lower()
+            if "n11" in st_lower:
+                price_section += f"\n💳 <b>Taksit:</b> Peşin Fiyatına 3-6 Taksit ({self.format_price(new_price / 3.0)} / ay)"
             elif "trendyol" in st_lower or "hepsiburada" in st_lower:
                 price_section += f"\n💳 <b>Taksit:</b> Peşin Fiyatına 3-6 Taksit ({self.format_price(new_price / 3.0)} / ay)"
             elif "amazon" in st_lower:
@@ -391,22 +530,25 @@ class TelegramNotifier:
 
         if fake_analysis and fake_analysis.get("compact_badge"):
             badge_text = str(fake_analysis["compact_badge"])
-            if cheaper_competitor_store and ("Tüm zamanların en ucuzu" in badge_text or "REKOR DİP" in badge_text):
+            if cheaper_competitor_store and ("Tüm zamanların en ucuzu" in badge_text or "REKOR DİP" in badge_text or "DİP FİYAT" in badge_text):
                 badge_text = f"🏷️ <b>MAĞAZA DİBİ:</b> {store}'daki en düşük fiyat! (Piyasada daha uygun: {cheaper_competitor_store} {self.format_price(cheaper_competitor_price)})"
             message += f"\n\n{badge_text}"
         elif fake_analysis and fake_analysis.get("is_fake"):
             med = self.format_price(fake_analysis.get("median_price"))
-            message += f"\n\n⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı | Piyasa medyanı: <b>{med}</b>"
+            message += f"\n\n⚠️ <b>SAHTE İNDİRİM:</b> Normalden pahalı | Mağaza medyanı: <b>{med}</b>"
 
         if cross_store_matches:
             # Filter out crazy dropshipper/marketplace outliers (e.g. >1.35x of baseline price)
             bench = old_price if old_price > 0 else new_price
-            valid_matches = [
-                m for m in cross_store_matches
-                if isinstance(m, dict) and "price" in m and (bench <= 0 or m["price"] <= bench * 1.35)
-            ]
+            valid_matches = []
+            for m in cross_store_matches:
+                if not isinstance(m, dict):
+                    continue
+                m_price = _safe_price(m.get("price"))
+                if m_price is not None and (bench <= 0 or m_price <= bench * 1.35):
+                    valid_matches.append(m)
             if valid_matches:
-                market_parts = [f"{m['store']}: {self.format_price(m['price'])}" for m in valid_matches]
+                market_parts = [f"{html.escape(str(m['store']), quote=False)}: {self.format_price(m['price'])}" for m in valid_matches]
                 message += f"\n\n💡 <b>Piyasa:</b> " + " | ".join(market_parts)
 
         return message
@@ -538,25 +680,56 @@ class TelegramNotifier:
         seller_badge = self._format_seller_badge(info["store"], info.get("seller", ""))
         price = info["current_price"]
         max_price = float(target_rule.get("max_price", 0.0))
-        label = html.escape(str(target_rule.get("label", target_rule.get("keyword", "Avcı Hedefi"))), quote=False)
+        raw_label = str(target_rule.get("label", target_rule.get("keyword", "Avcı Hedefi")))
+        label = html.escape(raw_label, quote=False)
         saving = max(0.0, max_price - price)
         margin_str = f"\n💰 <b>Fırsat Marjı:</b> Hedefinizden {self.format_price(saving)} daha ucuz!" if saving > 0 else ""
 
+        spec = info.get("hardware_spec") or (product.get("hardware_spec") if isinstance(product, dict) else getattr(product, "hardware_spec", None))
+        if isinstance(spec, str) and spec.strip():
+            try:
+                spec = json.loads(spec)
+            except Exception:
+                spec = None
+
+        spec_lines = []
+        mismatch_warning = ""
+        if isinstance(spec, dict) and spec:
+            for part, val in [("GPU", spec.get("gpu")), ("CPU", spec.get("cpu")), ("RAM", spec.get("ram")), ("SSD", spec.get("ssd"))]:
+                if val:
+                    spec_lines.append(f"{part}: {val}")
+
+            # Check for marketing title vs actual GPU contradiction
+            spec_gpu = str(spec.get("gpu") or "").lower()
+            title_lower = info["title"].lower()
+            for g_model in ["5090", "5080", "5070", "5060", "4090", "4080", "4070", "4060"]:
+                if g_model in title_lower and g_model not in spec_gpu and spec_gpu:
+                    mismatch_warning = f"\n⚠️ <b>DİKKAT:</b> Başlıktaki model adı ile gerçek GPU ({spec.get('gpu')}) farklıdır!\n"
+                    break
+
+        spec_str = f"\n⚙️ <b>Sistem Bileşenleri:</b> {html.escape(' | '.join(spec_lines))}" if spec_lines else ""
+
         message = (
             "🎯🎯🎯 <b>[HEDEF FİYAT ALARMI YAKALANDI!]</b> 🎯🎯🎯\n"
-            f"⚡ <b>{label.upper()}: BELİRLENEN TAVANIN ALTINDA!</b>\n\n"
+            f"⚡ <b>{html.escape(raw_label.upper(), quote=False)}: BELİRLENEN TAVANIN ALTINDA!</b>\n\n"
             f'📦 <a href="{url}"><b>{title_escaped}</b></a>\n'
-            f"🏪 <b>{store}</b>{category_str}{seller_badge}\n\n"
+            f"🏪 <b>{store}</b>{category_str}{seller_badge}\n"
+            f"{mismatch_warning}"
+            f"{spec_str}\n"
             f"🎯 <b>Hedef Tavanınız:</b> {self.format_price(max_price)}\n"
             f"💥 <b>GÜNCEL FİYAT:</b> <b>{self.format_price(price)}</b>"
             f"{margin_str}"
         )
 
-        reply_markup = {
-            "inline_keyboard": [
-                [{"text": "🛒 Ürüne Git", "url": info["url"]}]
-            ]
-        }
+        product_id = info.get("id") or (product.get("id") if isinstance(product, dict) else getattr(product, "id", None))
+        reply_markup = self.create_deal_keyboard(
+            product_url=info["url"],
+            product_id=product_id,
+            button_text="🛒 Ürüne Git",
+            title=info["title"],
+            category=info.get("category", ""),
+            hardware_spec=spec,
+        )
         return self.send_message(message, parse_mode="HTML", reply_markup=reply_markup)
 
 
@@ -574,7 +747,7 @@ class TelegramNotifier:
 
         Row layout:
         - Row 1: Mute & Chart (if product_id is present)
-        - Middle Rows: Akakçe & Cimri search links, Dedicated GPU Akakçe button (if title/GPU present)
+        - Middle Rows: Akakçe & Cimri search links, Dedicated GPU & CPU Akakçe button (if title/spec present)
         - Final Row (En Altta): Store link (button_text, url=product_url)
         """
         keyboard = []
@@ -600,6 +773,7 @@ class TelegramNotifier:
             if comp_row:
                 keyboard.append(comp_row)
 
+            spec_sub_row = []
             if links.get("akakce_gpu"):
                 gpu_name = ""
                 if isinstance(hardware_spec, dict):
@@ -613,9 +787,25 @@ class TelegramNotifier:
                         gpu_name = ""
                 if not gpu_name:
                     gpu_name = "GPU"
-                keyboard.append([
-                    {"text": f"🎮 {gpu_name} Fiyatı (Akakçe)", "url": links["akakce_gpu"]}
-                ])
+                spec_sub_row.append({"text": f"🎮 {gpu_name} Fiyatı (Akakçe)", "url": links["akakce_gpu"]})
+
+            if links.get("akakce_cpu"):
+                cpu_name = ""
+                if isinstance(hardware_spec, dict):
+                    cpu_name = str(hardware_spec.get("cpu") or "").strip()
+                elif isinstance(hardware_spec, str) and hardware_spec.strip():
+                    try:
+                        parsed_spec = json.loads(hardware_spec)
+                        if isinstance(parsed_spec, dict):
+                            cpu_name = str(parsed_spec.get("cpu") or "").strip()
+                    except Exception:
+                        cpu_name = ""
+                if not cpu_name:
+                    cpu_name = "CPU"
+                spec_sub_row.append({"text": f"🧠 {cpu_name} Fiyatı (Akakçe)", "url": links["akakce_cpu"]})
+
+            if spec_sub_row:
+                keyboard.append(spec_sub_row)
 
         # Final Row (En Altta): Store link (Ergonomic mobile thumb reach)
         keyboard.append([
@@ -656,7 +846,7 @@ class TelegramNotifier:
             diff_pct = (abs(diff_tl) / old_price * 100.0)
             if diff_tl < -0.01:
                 diff_str = f" (-{self.format_price(abs(diff_tl))}, -%{diff_pct:.1f})"
-                new_icon = "🔥"
+                new_icon = "📉"
             elif diff_tl > 0.01:
                 diff_str = f" (+{self.format_price(diff_tl)}, +%{diff_pct:.1f})"
                 new_icon = "📈"

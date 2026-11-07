@@ -52,7 +52,7 @@ def extract_model_token(title: str) -> Optional[str]:
         # RTX 40xx series
         r'\b(RTX\s*4090|RTX\s*4080\s*SUPER|RTX\s*4080|RTX\s*4070\s*TI\s*SUPER|RTX\s*4070\s*TI|RTX\s*4070\s*SUPER|RTX\s*4070|RTX\s*4060\s*TI|RTX\s*4060)\b',
         # Radeon RX 7xxx series
-        r'\b(RX\s*7900\s*XTX|RX\s*7900\s*XT|RX\s*7800\s*XT|RX\s*7700\s*XT|RX\s*7600\s*XT|RX\s*7600)\b',
+        r'\b(RX\s*7900\s*XTX|RX\s*7900\s*XT|RX\s*7900\s*GRE|RX\s*7800\s*XT|RX\s*7700\s*XT|RX\s*7600\s*XT|RX\s*7600)\b',
         # AMD X3D / Ryzen processors
         r'\b(9800X3D|7800X3D|7950X3D|7900X3D|9950X|9900X|9700X|7700X|7600X)\b',
         # Intel Core processors
@@ -587,14 +587,17 @@ class Database:
         self,
         url: str,
         spec: Union[Dict[str, Any], str],
-        reset_lowest: bool = False,
-        new_price: Optional[float] = None
+        reset_lowest: bool = True,
+        new_price: Optional[float] = None,
+        new_title: Optional[str] = None
     ) -> bool:
         """
         Updates hardware_spec for the product with given URL.
         If reset_lowest is True and new_price is provided:
+            - Purges prior price_history for this product to prevent false massive drop alarms.
             - Sets lowest_price = new_price, current_price = new_price.
-            - Inserts record into price_history with price = new_price, campaign_name = 'DONANIM_GUNCELLEMESI'.
+            - Updates title if new_title is provided.
+            - Inserts baseline record into price_history with price = new_price, campaign_name = 'DONANIM_GUNCELLEMESI_TABAN'.
         Returns True on success, False if product not found.
         """
         if isinstance(spec, dict):
@@ -626,26 +629,49 @@ class Database:
 
             if reset_lowest and new_price is not None:
                 new_price_float = float(new_price)
-                cursor.execute("""
-                    UPDATE products
-                    SET hardware_spec = ?,
-                        current_price = ?,
-                        lowest_price = ?,
-                        last_checked_at = ?
-                    WHERE id = ?
-                """, (spec_str, new_price_float, new_price_float, now_str, product_id))
+                # Purge prior price history for this product on hardware drift
+                cursor.execute("DELETE FROM price_history WHERE product_id = ?", (product_id,))
+
+                if new_title:
+                    cursor.execute("""
+                        UPDATE products
+                        SET hardware_spec = ?,
+                            title = ?,
+                            current_price = ?,
+                            lowest_price = ?,
+                            last_checked_at = ?
+                        WHERE id = ?
+                    """, (spec_str, str(new_title), new_price_float, new_price_float, now_str, product_id))
+                else:
+                    cursor.execute("""
+                        UPDATE products
+                        SET hardware_spec = ?,
+                            current_price = ?,
+                            lowest_price = ?,
+                            last_checked_at = ?
+                        WHERE id = ?
+                    """, (spec_str, new_price_float, new_price_float, now_str, product_id))
 
                 cursor.execute("""
                     INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
                     VALUES (?, ?, ?, ?)
-                """, (product_id, new_price_float, "DONANIM_GUNCELLEMESI", now_str))
+                """, (product_id, new_price_float, "DONANIM_GUNCELLEMESI_TABAN", now_str))
             else:
-                cursor.execute("""
-                    UPDATE products
-                    SET hardware_spec = ?,
-                        last_checked_at = ?
-                    WHERE id = ?
-                """, (spec_str, now_str, product_id))
+                if new_title:
+                    cursor.execute("""
+                        UPDATE products
+                        SET hardware_spec = ?,
+                            title = ?,
+                            last_checked_at = ?
+                        WHERE id = ?
+                    """, (spec_str, str(new_title), now_str, product_id))
+                else:
+                    cursor.execute("""
+                        UPDATE products
+                        SET hardware_spec = ?,
+                            last_checked_at = ?
+                        WHERE id = ?
+                    """, (spec_str, now_str, product_id))
 
             conn.commit()
             return True
@@ -653,49 +679,97 @@ class Database:
     def find_peer_benchmark(
         self,
         title: str,
+        category: str = "",
         exclude_url: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """
         Finds the lowest price among existing products in database sharing the same hardware model.
         Used to detect severe below-market pricing on newly listed products (Zero History Price Errors).
+        Enforces category filtering and accessory rejection (brackets, cables, filaments).
         """
+        # Handle exclude_url passed positionally as second parameter
+        if category and (category.startswith("http://") or category.startswith("https://")):
+            exclude_url = category
+            category = ""
+
+        accessory_keywords = [
+            "tutucu", "bracket", "destek", "holder", "kablo", "cable",
+            "riser", "dikey aparat", "vida", "vidasi", "filament", "stand",
+            "kolu", "mount", "adaptör", "adaptor", "dönüştürücü", "donusturucu",
+            "termal macun", "thermal paste", "termal pad", "thermal pad",
+            "fan çoklayıcı", "splitter", "dock", "docking", "hub", "kılıf",
+            "su bloğu", "su blogu", "water block", "backplate", "arka plaka",
+            "anti-sag", "anti sag", "braketi", "braketler", "tutucusu",
+            "bükülme önleyici", "bukulme onleyici", "kontak çerçevesi", "contact frame"
+        ]
+        title_lower = title.lower()
+        if any(ak in title_lower for ak in accessory_keywords):
+            return None
+
         model_key = extract_model_token(title)
         if not model_key:
             return None
 
-        # Prepare SQL LIKE pattern (e.g., '%RTX%5090%')
         words = model_key.split()
         sql_like = "%" + "%".join(words) + "%"
 
         with self._get_connection() as conn:
             cursor = conn.cursor()
+            query_conds = ["UPPER(title) LIKE UPPER(?)", "current_price > 0"]
+            params: List[Any] = [sql_like]
+
             if exclude_url:
-                cursor.execute("""
-                    SELECT current_price, lowest_price
-                    FROM products
-                    WHERE UPPER(title) LIKE UPPER(?) AND url != ? AND current_price > 0
-                """, (sql_like, exclude_url))
-            else:
-                cursor.execute("""
-                    SELECT current_price, lowest_price
-                    FROM products
-                    WHERE UPPER(title) LIKE UPPER(?) AND current_price > 0
-                """, (sql_like,))
+                query_conds.append("url != ?")
+                params.append(exclude_url)
+
+            # Exclude prebuilt OEM systems and accessories from benchmark candidates
+            for junk in ["hazır sistem", "hazir sistem", "oem paket", "gaming pc", "masaüstü"]:
+                query_conds.append("LOWER(title) NOT LIKE ?")
+                params.append(f"%{junk}%")
+
+            for ak in ["tutucu", "bracket", "destek", "holder", "kablo", "cable", "riser", "filament", "stand", "kolu", "mount", "aparat"]:
+                query_conds.append("LOWER(title) NOT LIKE ?")
+                params.append(f"%{ak}%")
+
+            if category:
+                cat_lower = category.lower()
+                query_conds.append("(category = '' OR LOWER(category) LIKE ? OR LOWER(category) = LOWER(?))")
+                params.append(f"%{cat_lower}%")
+                params.append(category)
+
+            where_clause = " AND ".join(query_conds)
+            cursor.execute(f"""
+                SELECT current_price, lowest_price, title, url, category
+                FROM products
+                WHERE {where_clause}
+            """, tuple(params))
 
             rows = cursor.fetchall()
             if not rows:
                 return None
 
-            prices = [float(r["current_price"]) for r in rows if r["current_price"] and float(r["current_price"]) > 0]
-            if not prices:
+            valid_prices = []
+            for r in rows:
+                cand_title = str(r["title"] or "")
+                cand_lower = cand_title.lower()
+                if any(ak in cand_lower for ak in accessory_keywords):
+                    continue
+                cand_model = extract_model_token(cand_title)
+                if cand_model and cand_model != model_key:
+                    continue
+                p = float(r["current_price"]) if r["current_price"] else 0.0
+                if p > 0:
+                    valid_prices.append(p)
+
+            if not valid_prices:
                 return None
 
-            min_price = min(prices)
-            avg_price = sum(prices) / len(prices)
+            min_price = min(valid_prices)
+            avg_price = sum(valid_prices) / len(valid_prices)
 
             return {
                 "model_key": model_key,
-                "count": len(prices),
+                "count": len(valid_prices),
                 "min_price": min_price,
                 "avg_price": avg_price,
             }
@@ -822,6 +896,7 @@ class Database:
         Finds matching/identical products in other stores based on distinctive hardware keywords.
         Returns list of dicts with keys: 'store', 'price', 'title', 'url'.
         Prebuilt systems / OEM packages are strictly excluded from cross-store price comparison.
+        Preserves model suffixes (ti, xt, super, gre, plus) to prevent cross-variant false matching.
         """
         import re
         cat_lower = (category or "").lower()
@@ -832,10 +907,31 @@ class Database:
         if is_prebuilt:
             return []
 
-        tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9\-]+", title) if len(t) >= 3]
-        strong_tokens = [t for t in tokens if any(c.isdigit() for c in t) and len(t) >= 4]
-        if not strong_tokens:
-            strong_tokens = [t for t in tokens if len(t) >= 5][:2]
+        # Accessories must not match standalone components
+        accessory_keywords = [
+            "tutucu", "bracket", "destek", "holder", "kablo", "cable",
+            "riser", "dikey aparat", "vida", "vidasi", "filament", "stand",
+            "kolu", "mount", "adaptör", "adaptor", "dönüştürücü", "donusturucu",
+            "termal macun", "thermal paste", "termal pad", "thermal pad",
+            "fan çoklayıcı", "splitter", "dock", "docking", "hub", "kılıf",
+            "su bloğu", "su blogu", "water block", "backplate", "arka plaka",
+            "anti-sag", "anti sag", "braketi", "braketler", "tutucusu",
+            "bükülme önleyici", "bukulme onleyici", "kontak çerçevesi", "contact frame"
+        ]
+        is_accessory = any(ak in title_lower for ak in accessory_keywords)
+
+        # Detect model token if GPU/CPU
+        model_key = extract_model_token(title)
+
+        words_in_title = set(re.findall(r"[A-Za-z0-9\-]+", title_lower))
+
+        if model_key:
+            strong_tokens = [t.lower() for t in model_key.split()]
+        else:
+            tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9\-]+", title) if len(t) >= 2]
+            strong_tokens = [t for t in tokens if (any(c.isdigit() for c in t) and len(t) >= 3) or t in ["ti", "xt", "super", "gre", "plus"]]
+            if not strong_tokens:
+                strong_tokens = [t for t in tokens if len(t) >= 4][:2]
 
         if not strong_tokens:
             return []
@@ -844,7 +940,7 @@ class Database:
             cursor = conn.cursor()
             query_conds = []
             params: List[Any] = [current_store]
-            for token in strong_tokens[:2]:
+            for token in strong_tokens:
                 query_conds.append("LOWER(title) LIKE ?")
                 params.append(f"%{token}%")
 
@@ -853,9 +949,16 @@ class Database:
                 query_conds.append("LOWER(title) NOT LIKE ?")
                 params.append(f"%{junk}%")
 
+            # If searching for core component, exclude accessories
+            if not is_accessory:
+                for ak in ["tutucu", "bracket", "destek", "holder", "kablo", "cable", "riser", "filament"]:
+                    query_conds.append("LOWER(title) NOT LIKE ?")
+                    params.append(f"%{ak}%")
+
             if category:
-                query_conds.append("(category = '' OR category = ?)")
+                query_conds.append("(category = '' OR category = ? OR LOWER(category) LIKE ?)")
                 params.append(category)
+                params.append(f"%{cat_lower}%")
 
             where_clause = " AND ".join(query_conds)
             sql = f"""
@@ -865,20 +968,56 @@ class Database:
                   AND is_in_stock = 1
                   AND current_price > 0
                   AND {where_clause}
-                GROUP BY store
                 ORDER BY current_price ASC
                 LIMIT ?
             """
-            params.append(limit)
+            params.append(limit * 5)
             cursor.execute(sql, tuple(params))
+            candidates = cursor.fetchall()
+
             results = []
-            for row in cursor.fetchall():
+            seen_stores = set()
+            for row in candidates:
+                cand_title = str(row["title"] or "")
+                cand_title_lower = cand_title.lower()
+
+                # Enforce accessory parity: an accessory must not match a core component, and vice versa
+                cand_is_accessory = any(ak in cand_title_lower for ak in accessory_keywords)
+                if is_accessory != cand_is_accessory:
+                    continue
+
+                # If model_key was extracted, candidate must match exact model_key
+                if model_key:
+                    cand_model = extract_model_token(cand_title)
+                    if cand_model != model_key:
+                        continue
+                else:
+                    # Enforce suffix parity: if source has ti/xt/super/gre/plus, candidate must have it
+                    cand_words = set(re.findall(r"[A-Za-z0-9\-]+", cand_title_lower))
+                    mismatch = False
+                    for sfx in ["ti", "xt", "super", "gre", "plus"]:
+                        in_source = sfx in words_in_title
+                        in_cand = sfx in cand_words
+                        if in_source != in_cand:
+                            mismatch = True
+                            break
+                    if mismatch:
+                        continue
+
+                store_name = row["store"]
+                if store_name in seen_stores:
+                    continue
+                seen_stores.add(store_name)
+
                 results.append({
-                    "store": row["store"],
+                    "store": store_name,
                     "price": float(row["current_price"]),
-                    "title": row["title"],
+                    "title": cand_title,
                     "url": row["url"],
                 })
+                if len(results) >= limit:
+                    break
+
             return results
 
     def get_all_stores(self) -> List[str]:

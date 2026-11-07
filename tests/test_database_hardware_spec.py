@@ -229,10 +229,35 @@ def test_update_hardware_spec_with_reset_lowest_and_new_price(temp_db):
     assert fetched["lowest_price"] == 38000.0  # Reset!
 
     history = temp_db.get_product_history(fetched["id"])
-    assert len(history) == 2
+    assert len(history) == 1  # Prior history purged to establish fresh baseline!
     latest_history = history[-1]
     assert latest_history["price"] == 38000.0
-    assert latest_history["campaign_name"] == "DONANIM_GUNCELLEMESI"
+    assert latest_history["campaign_name"] == "DONANIM_GUNCELLEMESI_TABAN"
+
+
+def test_update_hardware_spec_with_new_title(temp_db):
+    """When hardware drift occurs, update_hardware_spec updates product title."""
+    temp_db.upsert_product(
+        url="https://www.tebilon.com/test-drift-title",
+        title="Old System RTX 4060",
+        store="Tebilon",
+        normal_price=30000.0,
+        campaign_price=28000.0,
+        hardware_spec={"gpu": "RTX 4060"},
+    )
+    new_spec = {"gpu": "RTX 4070"}
+    success = temp_db.update_hardware_spec(
+        url="https://www.tebilon.com/test-drift-title",
+        spec=new_spec,
+        reset_lowest=True,
+        new_price=35000.0,
+        new_title="New System RTX 4070",
+    )
+    assert success is True
+    fetched = temp_db.get_product_by_url("https://www.tebilon.com/test-drift-title")
+    assert fetched["title"] == "New System RTX 4070"
+    assert fetched["current_price"] == 35000.0
+    assert fetched["lowest_price"] == 35000.0
 
 
 def test_update_hardware_spec_reset_lowest_without_new_price(temp_db):

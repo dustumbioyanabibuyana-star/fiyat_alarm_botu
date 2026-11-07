@@ -107,8 +107,9 @@ def is_accessory_for_category(title: str, category: str) -> bool:
     if "ekran kart" in cat_lower or "gpu" in cat_lower:
         gpu_accessory_keywords = [
             "kablo", "cable", "12vhpwr", "uzatma kablosu", "modüler kablo", "adaptör", "adapter",
-            "bracket", "braket", "tutucu", "dikey ekran kartı", "riser", "destek çıtası",
-            "destek aparatı", "stand", "holder", "brace", "termal macun", "thermal paste",
+            "bracket", "braket", "braketi", "braketler", "tutucu", "tutucusu", "dikey ekran kartı", "riser",
+            "destek", "destek çıtası", "destek aparatı", "destek braketi", "ekran kartı destek", "gpu destek", "gpu desteği",
+            "stand", "holder", "brace", "anti-sag", "anti sag", "termal macun", "thermal paste",
             "thermal pad", "su bloğu", "water block", "backplate", "arka plaka", "fan hub",
             "gamepad", "joystick", "oyun kolu", "kılıf", "çanta", "güç kaynağı", "power supply",
             "psu", "vida seti", "dönüştürücü",
@@ -225,7 +226,7 @@ def is_accessory_for_category(title: str, category: str) -> bool:
             "kablo toplayıcı", "kablo toplayici", "kablo toparlayıcı", "kablo toparlayici", "kablo toplama omurgası", "kablo düzenleyici", "kablo duzenleyici",
             "ethernet kablosu", "eternet kablosu", "yazıcı kablosu", "printer kablosu",
             "yükseltici stand", "yukseltici stand", "monitör yükseltici", "monitor yukseltici",
-            "vga kablosu", "vga kablo", "hdmi kablosu", "hdmi kablo", "displayport kablosu", "dp kablosu", "dvi kablosu",
+            "vga kablosu", "vga kablo", "hdmi kablosu", "hdmi kablo", "displayport kablosu", "displayport kablo", "dp kablosu", "dp kablo", "dvi kablosu",
             "güç kablosu", "power kablosu", "besleme kablosu", "uzatma kablosu", "bağlantı kablosu", "baglanti kablosu",
             "aux kablo", "usb kablosu", "type-c kablo", "type c kablo", "şarj kablosu", "sarj kablosu",
             "dönüştürücü", "donusturucu", "çevirici", "cevirici", "adaptör", "adapter", "splitter", "çoklayıcı", "coklayici",

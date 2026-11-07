@@ -22,6 +22,7 @@ def prevent_external_notifications_in_tests(monkeypatch):
     to Telegram API (api.telegram.org) or Discord webhooks (discord.com).
     """
     orig_post = requests.Session.post
+    orig_get = requests.Session.get
 
     def safe_post(self, url, *args, **kwargs):
         if isinstance(url, str) and ("api.telegram.org" in url or "discord.com/api/webhooks" in url):
@@ -32,4 +33,14 @@ def prevent_external_notifications_in_tests(monkeypatch):
             return mock_resp
         return orig_post(self, url, *args, **kwargs)
 
+    def safe_get(self, url, *args, **kwargs):
+        if isinstance(url, str) and ("api.telegram.org" in url or "discord.com/api/webhooks" in url):
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_resp.json.return_value = {"ok": True, "result": []}
+            mock_resp.text = '{"ok": true, "result": []}'
+            return mock_resp
+        return orig_get(self, url, *args, **kwargs)
+
     monkeypatch.setattr(requests.Session, "post", safe_post)
+    monkeypatch.setattr(requests.Session, "get", safe_get)

@@ -188,3 +188,21 @@ class TestGenerateComparisonLinks:
         assert links["akakce"] == "https://www.akakce.com/arama/?q="
         assert links["cimri"] == "https://www.cimri.com/arama?q="
         assert links["google_shopping"] == "https://www.google.com/search?tbm=shop&q="
+
+    def test_clean_marketplace_store_clutter(self):
+        assert cl.clean_search_query("Hepsiburada ASUS Dual RTX 4070") == "ASUS Dual RTX 4070"
+        assert cl.clean_search_query("Trendyol AMD Ryzen 7 7800X3D") == "AMD Ryzen 7 7800X3D"
+        assert cl.clean_search_query("Amazon.com.tr MSI B650 Gaming Plus") == "MSI B650 Gaming Plus"
+        assert cl.clean_search_query("MediaMarkt LG OLED TV") == "LG OLED TV"
+        assert cl.clean_search_query("Teknosa Samsung 990 Pro") == "Samsung 990 Pro"
+
+    def test_clean_category_aware_monitor_and_quotes(self):
+        raw = 'LG 27GX700A-B 27" Gaming Monitör / OLED'
+        cleaned = cl.clean_search_query(raw, category="Oyuncu Monitörü")
+        assert '"' not in cleaned
+        assert '/' not in cleaned
+        assert "Monitör" not in cleaned
+        assert "27GX700A-B" in cleaned
+        links = cl.generate_comparison_links(raw, category="Oyuncu Monitörü")
+        assert "%22" not in links["akakce"]
+        assert "%2F" not in links["akakce"]

@@ -177,7 +177,7 @@ def test_poll_updates_once(bot_service, mock_notifier):
     mock_resp.status_code = 200
     mock_resp.json.return_value = fake_updates_response
 
-    with patch.object(mock_notifier.session, "get", return_value=mock_resp):
+    with patch.object(bot_service.polling_session, "get", return_value=mock_resp):
         next_offset = bot_service.poll_updates_once(offset=100)
         assert next_offset == 102
         mock_notifier.send_message.assert_called_once()

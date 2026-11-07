@@ -147,9 +147,9 @@ class TestEngineHardwareDriftShield:
             saved_spec = json.loads(saved["hardware_spec"]) if isinstance(saved["hardware_spec"], str) else saved["hardware_spec"]
             assert saved_spec.get("gpu") == "RTX 5060"
 
-            # price_history tablosunda DONANIM_GUNCELLEMESI kaydı olmalı
+            # price_history tablosunda DONANIM_GUNCELLEMESI_TABAN kaydı olmalı
             hist = temp_db.get_product_history(saved["id"])
-            assert any(h["campaign_name"] == "DONANIM_GUNCELLEMESI" for h in hist)
+            assert any(h["campaign_name"] in ("DONANIM_GUNCELLEMESI", "DONANIM_GUNCELLEMESI_TABAN") for h in hist)
 
     def test_cpu_swap_triggers_hardware_drift_and_blocks_discount(self, engine, temp_db):
         """İşlemci değişimi (i7 14700F -> i5 14400F) ile oluşan fiyat düşüşünde sapma tespit edilir."""

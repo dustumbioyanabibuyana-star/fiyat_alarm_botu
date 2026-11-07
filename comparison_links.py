@@ -60,6 +60,13 @@ _CLUTTER_PATTERNS: List[re.Pattern] = [
     re.compile(r'\bsinerji(?:\s*bilgisayar)?\b', re.IGNORECASE),
     re.compile(r'\bgaming\.gen\.tr\b', re.IGNORECASE),
     re.compile(r'\btebilon\b', re.IGNORECASE),
+    re.compile(r'\bhepsiburada\b', re.IGNORECASE),
+    re.compile(r'\btrendyol\b', re.IGNORECASE),
+    re.compile(r'\bn11(?:\.com)?\b', re.IGNORECASE),
+    re.compile(r'\bamazon(?:\.com(?:\.tr)?)?\b', re.IGNORECASE),
+    re.compile(r'\bmediamarkt\b', re.IGNORECASE),
+    re.compile(r'\bteknosa\b', re.IGNORECASE),
+    re.compile(r'\bidefix\b', re.IGNORECASE),
 
     # 5. Promosyonel gürültü
     re.compile(r'\bf[ıi]rsat\s*[üu]r[üu]n[üu]\b', re.IGNORECASE),
@@ -89,6 +96,15 @@ def clean_search_query(title: str, category: str = "") -> str:
     # 1. Tanımlı tüm gürültü şablonlarını temizle
     for pattern in _CLUTTER_PATTERNS:
         cleaned = pattern.sub(" ", cleaned)
+
+    # 1b. Kategoriye özel gürültü ve ayraç temizliği
+    if category:
+        cat_lower = category.lower().strip()
+        if "monit" in cat_lower or "ekran" in cat_lower:
+            cleaned = re.sub(r'\b(?:oyuncu|gaming)\s*monit[öo]r(?:[üu])?\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\bmonit[öo]r(?:[üu])?\b', ' ', cleaned, flags=re.IGNORECASE)
+        # Kategori aktifken tırnak ve eğik çizgileri temizle
+        cleaned = cleaned.replace('"', ' ').replace("'", ' ').replace('/', ' ').replace('\\', ' ')
 
     # 2. Boş veya sadece ayraç/boşluk içeren parantezleri temizle (ör: `()`, `( , , )`, `[]`)
     for _ in range(2):

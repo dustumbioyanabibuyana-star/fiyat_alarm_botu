@@ -940,8 +940,8 @@ class PriceTrackerEngine:
                     return (True, True)
                 return (False, True)
 
-        # 2. Glitch / Deep Discount
-        if discount_pct >= 25.0 and saving_tl >= 100.0:
+        # 2. Glitch / Deep Discount (synchronized with notifier Tier 3)
+        if (discount_pct >= 35.0 and saving_tl >= 1000.0) or (saving_tl >= 25000.0 and discount_pct >= 30.0):
             return (True, False)
 
         # 3. High-Ticket Items (>= 30,000 TL)
@@ -1193,8 +1193,13 @@ class PriceTrackerEngine:
             and parsed.effective_price > 0
             and parsed.is_in_stock
         ):
-            peer = self.db.find_peer_benchmark(parsed.title, exclude_url=parsed.url)
-            if peer and peer.get("min_price", 0) > 0 and parsed.effective_price <= 0.65 * peer["min_price"]:
+            peer = self.db.find_peer_benchmark(parsed.title, category=prod_category, exclude_url=parsed.url)
+            if (
+                peer
+                and peer.get("min_price", 0) > 0
+                and parsed.effective_price <= 0.65 * peer["min_price"]
+                and (peer["min_price"] - parsed.effective_price) >= 1000.0
+            ):
                 is_new_candidate_glitch = True
 
         # Live Product Detail Verification Gate (Anti-Phantom / Anti-Stale Gate)
@@ -1386,7 +1391,7 @@ class PriceTrackerEngine:
                         f"[DONANIM SAPMASI / SAHTE İNDİRİM ENGELLENDİ] {parsed.title}: {changes}"
                     )
                     self.db.update_hardware_spec(
-                        parsed.url, spec, reset_lowest=True, new_price=parsed.effective_price
+                        parsed.url, spec, reset_lowest=True, new_price=parsed.effective_price, new_title=parsed.title
                     )
                     prod_to_send = dict(old_prod) if isinstance(old_prod, (dict, collections.abc.Mapping)) else old_prod
                     if isinstance(prod_to_send, dict):
@@ -1461,8 +1466,15 @@ class PriceTrackerEngine:
                 if max_price > 0 and parsed.effective_price > max_price:
                     continue
 
-                # Guard GPU sniping alerts against cables, brackets, and accessories
-                if any(g in kw for g in ["5090", "5080", "5070", "5060"]) and is_accessory_for_category(parsed.title, "Ekran Kartı"):
+                # Guard GPU sniping alerts against cables, brackets, and accessories across all GPU series
+                gpu_sniping_tokens = [
+                    "5090", "5080", "5070", "5060",
+                    "4090", "4080", "4070", "4060",
+                    "3090", "3080", "3070", "3060",
+                    "7900", "7800", "7700", "7600",
+                    "9070", "rx 7900", "rx 7800", "rx 7700", "rtx"
+                ]
+                if any(g in kw for g in gpu_sniping_tokens) and is_accessory_for_category(parsed.title, "Ekran Kartı"):
                     continue
 
                 # Guard CPU sniping alerts (7800x3d, 9800x3d) strictly against prebuilt PCs, liquid coolers, and cases
@@ -1470,7 +1482,12 @@ class PriceTrackerEngine:
                     continue
 
                 # Hardware validation: If target alert is for a GPU or CPU, check actual parsed hardware spec
-                gpu_keywords = ["5090", "5080", "5070", "5060", "4090", "4080", "4070", "4060", "9070", "7900"]
+                gpu_keywords = [
+                    "5090", "5080", "5070", "5060",
+                    "4090", "4080", "4070", "4060",
+                    "3090", "3080", "3070", "3060",
+                    "9070", "7900", "7800", "7700", "7600"
+                ]
                 if spec and spec.get("gpu") and any(g in kw for g in gpu_keywords):
                     if kw not in spec["gpu"].lower():
                         continue
@@ -1502,14 +1519,15 @@ class PriceTrackerEngine:
                 logger.debug(f"[Taban Fiyat] {parsed.title} ({parsed.effective_price} TL)")
             else:
                 # Check for Peer Price Glitch (Emsal Fiyat Hatası)
-                # If a newly listed item is >= 35% cheaper than the cheapest peer in DB
-                peer = self.db.find_peer_benchmark(parsed.title, exclude_url=parsed.url)
+                # If a newly listed item is >= 35% cheaper than the cheapest peer in DB with >= 1000 TL saving
+                peer = self.db.find_peer_benchmark(parsed.title, category=prod_category, exclude_url=parsed.url)
                 if (
                     peer
                     and peer["min_price"] > 0
                     and parsed.effective_price > 0
                     and parsed.is_in_stock
                     and parsed.effective_price <= 0.65 * peer["min_price"]
+                    and (peer["min_price"] - parsed.effective_price) >= 1000.0
                 ):
                     old_peer_price = peer["min_price"]
                     saving_tl = old_peer_price - parsed.effective_price
@@ -1638,7 +1656,10 @@ class PriceTrackerEngine:
                         except Exception:
                             fake_analysis = None
 
-                        is_glitch = bool(discount_pct >= 50.0 and saving_tl >= 2500.0)
+                        is_glitch = bool(
+                            (discount_pct >= 35.0 and saving_tl >= 1000.0)
+                            or (saving_tl >= 25000.0 and discount_pct >= 30.0)
+                        )
                         is_all_time_low = bool(old_lowest is not None and old_lowest > 0 and new_price < (old_lowest - 1.0))
 
                         self.notifier.send_price_drop(

@@ -138,7 +138,8 @@ class TestTelegramBotCallbacksAndFirsatlar:
         with patch.object(bot_service, "answer_callback_query") as mock_answer, \
              patch.object(bot_service.notifier, "send_message") as mock_send:
             bot_service.process_callback_query(callback_query)
-            mock_answer.assert_called_once_with("cb_999", text="Ürün sessize alındı 🔕")
+            mock_answer.assert_called_once_with("cb_999", text="Ürün sessize alındı 🔕", show_alert=True)
+            mock_send.assert_not_called()
             updated = test_db.get_product_by_id(prod["id"])
             assert updated["is_muted"] == 1
 
@@ -162,3 +163,7 @@ class TestTelegramBotCallbacksAndFirsatlar:
             bot_service.process_callback_query(callback_query)
             mock_answer.assert_called_once()
             mock_photo.assert_called_once()
+            called_markup = mock_photo.call_args[1].get("reply_markup")
+            assert called_markup is not None
+            assert "Vatan" in called_markup["inline_keyboard"][0][0]["text"]
+            assert called_markup["inline_keyboard"][0][0]["url"] == "https://vatan.com/chart-me"

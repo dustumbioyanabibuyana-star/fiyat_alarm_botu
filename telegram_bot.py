@@ -234,8 +234,9 @@ class TelegramBotService:
             cur_p = self.notifier.format_price(p.get("current_price"))
             stock_badge = "✅" if p.get("is_in_stock") else "❌ Stok Yok"
             url = p.get("url", "")
+            escaped_url = html.escape(url, quote=True)
             lines.append(
-                f"{idx}. [{p.get('id')}] <b><a href=\"{url}\">{html.escape(title)}</a></b>\n"
+                f"{idx}. [{p.get('id')}] <b><a href=\"{escaped_url}\">{html.escape(title)}</a></b>\n"
                 f"   🏪 {html.escape(store)} | 💰 <b>{cur_p}</b> | {stock_badge}"
             )
 
@@ -260,8 +261,9 @@ class TelegramBotService:
             cur_p = self.notifier.format_price(p.get("current_price"))
             lowest = self.notifier.format_price(p.get("lowest_price"))
             url = p.get("url", "")
+            escaped_url = html.escape(url, quote=True)
             lines.append(
-                f"{idx}. [{p.get('id')}] <b><a href=\"{url}\">{html.escape(title)}</a></b>\n"
+                f"{idx}. [{p.get('id')}] <b><a href=\"{escaped_url}\">{html.escape(title)}</a></b>\n"
                 f"   🏪 {html.escape(store)} | 💰 Güncel: <b>{cur_p}</b> (Dip: {lowest})"
             )
 
@@ -291,7 +293,15 @@ class TelegramBotService:
                 f"⭐ <b>Tarihi En Düşük:</b> {self.notifier.format_price(product.get('lowest_price'))}\n"
                 f"📊 <b>Kayıtlı Fiyat Hareketi:</b> {len(history)} kez"
             )
-            self.notifier.send_photo(photo_bytes=chart_bytes, caption=caption, parse_mode="HTML")
+            keyboard = None
+            if product.get("url"):
+                store_name = product.get("store") or "Mağaza"
+                keyboard = {
+                    "inline_keyboard": [
+                        [{"text": f"🛒 {store_name}'da Gör", "url": product["url"]}]
+                    ]
+                }
+            self.notifier.send_photo(photo_bytes=chart_bytes, caption=caption, parse_mode="HTML", reply_markup=keyboard)
             return "📈 Fiyat geçmişi grafiği başarıyla hazırlandı ve gönderildi."
         except Exception as e:
             logger.error(f"Grafik çizilirken hata oluştu: {e}")
@@ -366,7 +376,7 @@ class TelegramBotService:
         tp_str = f" (Hedef Tavan: <b>{self.notifier.format_price(target_price)}</b>)" if target_price else ""
         return (
             f"✅ <b>Yeni Link Başarıyla Takibe Eklendi!</b>{tp_str}\n\n"
-            f"🔗 <a href=\"{raw_url}\">{html.escape(raw_url)}</a>\n\n"
+            f"🔗 <a href=\"{html.escape(raw_url, quote=True)}\">{html.escape(raw_url)}</a>\n\n"
             "⚡ Bot sonraki tarama döngüsünde bu linki otomatik olarak tarayacak ve veritabanına işleyecektir."
         )
 
@@ -433,20 +443,75 @@ class TelegramBotService:
         text: Optional[str] = None,
         show_alert: bool = False,
     ) -> bool:
-        """Sends acknowledgement to Telegram for an inline button click."""
+        """Sends acknowledgement to Telegram for an inline button click using isolated polling session."""
         if not self.notifier.is_configured():
             return False
         url = f"https://api.telegram.org/bot{self.notifier.bot_token}/answerCallbackQuery"
         payload = {"callback_query_id": callback_query_id, "show_alert": show_alert}
         if text:
             payload["text"] = text
-        session = getattr(self.notifier, "session", None) or self.polling_session
+        session = self.polling_session
         try:
             resp = session.post(url, json=payload, timeout=8)
             return resp.status_code == 200
         except Exception as e:
             logger.debug(f"answerCallbackQuery error: {e}")
             return False
+
+    def edit_message_reply_markup(
+        self,
+        chat_id: Union[int, str],
+        message_id: int,
+        reply_markup: Dict[str, Any],
+    ) -> bool:
+        """Edits the inline keyboard of an existing message using isolated polling session."""
+        if not self.notifier.is_configured():
+            return False
+        url = f"https://api.telegram.org/bot{self.notifier.bot_token}/editMessageReplyMarkup"
+        payload = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "reply_markup": reply_markup,
+        }
+        try:
+            resp = self.polling_session.post(url, json=payload, timeout=8)
+            return resp.status_code == 200
+        except Exception as e:
+            logger.debug(f"editMessageReplyMarkup error: {e}")
+            return False
+
+    def _toggle_mute_button(self, callback_query: Dict[str, Any], prod_id: int, is_muted: bool) -> None:
+        """Dynamically toggles between '🔕 Bu Ürünü Sustur' and '🔔 Sesi Aç' on the message keyboard."""
+        msg = callback_query.get("message")
+        if not msg:
+            return
+        chat_id = msg.get("chat", {}).get("id")
+        message_id = msg.get("message_id")
+        reply_markup = msg.get("reply_markup") or {}
+        keyboard = reply_markup.get("inline_keyboard") or []
+        if not chat_id or not message_id or not keyboard:
+            return
+
+        new_keyboard = []
+        for row in keyboard:
+            new_row = []
+            for btn in row:
+                btn_copy = dict(btn)
+                cb_data = str(btn_copy.get("callback_data") or "")
+                if is_muted and cb_data == f"mute:{prod_id}":
+                    btn_copy["text"] = "🔔 Sesi Aç"
+                    btn_copy["callback_data"] = f"unmute:{prod_id}"
+                elif not is_muted and cb_data == f"unmute:{prod_id}":
+                    btn_copy["text"] = "🔕 Bu Ürünü Sustur"
+                    btn_copy["callback_data"] = f"mute:{prod_id}"
+                new_row.append(btn_copy)
+            new_keyboard.append(new_row)
+
+        self.edit_message_reply_markup(
+            chat_id=chat_id,
+            message_id=message_id,
+            reply_markup={"inline_keyboard": new_keyboard},
+        )
 
     def process_callback_query(self, callback_query: Dict[str, Any]) -> None:
         """Handles incoming button clicks (chart generation, muting product)."""
@@ -465,16 +530,22 @@ class TelegramBotService:
         if data.startswith("mute:"):
             try:
                 prod_id = int(data.split(":")[1])
-                prod = self.db.get_product_by_id(prod_id)
                 self.db.mute_product(prod_id)
-                self.answer_callback_query(cb_id, text="Ürün sessize alındı 🔕")
-                title = prod.get("title", f"Ürün #{prod_id}") if prod else f"Ürün #{prod_id}"
-                self.notifier.send_message(
-                    f"🔕 <b>{html.escape(title)}</b> sessize alındı.\nBu ürün için artık fiyat düşüş bildirimi gönderilmeyecek."
-                )
+                self.answer_callback_query(cb_id, text="Ürün sessize alındı 🔕", show_alert=True)
+                self._toggle_mute_button(callback_query, prod_id, is_muted=True)
             except Exception as e:
                 logger.error(f"Error muting product: {e}")
-                self.answer_callback_query(cb_id, text="Hata oluştu.")
+                self.answer_callback_query(cb_id, text="Hata oluştu.", show_alert=True)
+
+        elif data.startswith("unmute:"):
+            try:
+                prod_id = int(data.split(":")[1])
+                self.db.unmute_product(prod_id)
+                self.answer_callback_query(cb_id, text="Ürün bildirimleri açıldı 🔔", show_alert=True)
+                self._toggle_mute_button(callback_query, prod_id, is_muted=False)
+            except Exception as e:
+                logger.error(f"Error unmuting product: {e}")
+                self.answer_callback_query(cb_id, text="Hata oluştu.", show_alert=True)
 
         elif data.startswith("chart:"):
             try:
@@ -489,7 +560,15 @@ class TelegramBotService:
                     chart_bytes = None
                 if chart_bytes:
                     caption = f"📊 <b>{html.escape(title)}</b>\nFiyat Değişim Geçmişi"
-                    self.notifier.send_photo(chart_bytes, caption=caption)
+                    keyboard = None
+                    if prod and prod.get("url"):
+                        store_name = prod.get("store") or "Mağaza"
+                        keyboard = {
+                            "inline_keyboard": [
+                                [{"text": f"🛒 {store_name}'da Gör", "url": prod["url"]}]
+                            ]
+                        }
+                    self.notifier.send_photo(chart_bytes, caption=caption, reply_markup=keyboard)
                 else:
                     self.notifier.send_message(f"ℹ️ <b>{html.escape(title)}</b> için henüz yeterli grafik verisi yok.")
             except Exception as e:
@@ -515,8 +594,9 @@ class TelegramBotService:
             saving = self.notifier.format_price(d.get("saving"))
             pct = d.get("discount_pct", 0.0)
             url = d.get("url", "")
+            escaped_url = html.escape(url, quote=True)
             lines.append(
-                f"{idx}. <b><a href=\"{url}\">{html.escape(title)}</a></b>\n"
+                f"{idx}. <b><a href=\"{escaped_url}\">{html.escape(title)}</a></b>\n"
                 f"   🏪 {html.escape(store)} | 💰 <b>{cur_p}</b> (İndirim: -{saving} | %{pct:.1f})\n"
             )
         return "\n".join(lines)
@@ -536,7 +616,7 @@ class TelegramBotService:
         url = f"https://api.telegram.org/bot{self.notifier.bot_token}/getUpdates"
         params = {"offset": offset, "timeout": 5}
 
-        session = getattr(self.notifier, "session", None) or self.polling_session
+        session = self.polling_session
         try:
             resp = session.get(url, params=params, timeout=10)
             if resp.status_code != 200:
@@ -572,7 +652,12 @@ class TelegramBotService:
                 # Process command
                 reply_text = self.handle_message(chat_id=chat_id, text=text)
                 if reply_text:
-                    self.notifier.send_message(reply_text, parse_mode="HTML")
+                    cmd = text.strip().split()[0].lower().split("@")[0]
+                    # Suppress duplicate message UX bug for /grafik since chart photo is already sent with caption
+                    if cmd == "/grafik" and not (reply_text.startswith("❌") or reply_text.startswith("⚠️")):
+                        pass
+                    else:
+                        self.notifier.send_message(reply_text, parse_mode="HTML")
 
             return next_offset
 

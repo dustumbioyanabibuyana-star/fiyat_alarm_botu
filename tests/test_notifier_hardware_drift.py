@@ -243,7 +243,7 @@ class TestSendHardwareDrift:
         payload = mock_session.post.call_args[1]["json"]
         text = payload["text"]
         assert "❌ <b>Eski Konfigürasyon Fiyatı:</b> <s>84.999 TL</s>" in text
-        assert "🔥 <b>Yeni Konfigürasyon Fiyatı:</b> <b>64.999 TL</b> (-20.000 TL, -%23.5)" in text
+        assert "📉 <b>Yeni Konfigürasyon Fiyatı:</b> <b>64.999 TL</b> (-20.000 TL, -%23.5)" in text
 
     def test_send_hardware_drift_with_old_price_unchanged(self, notifier, mock_session):
         product = {

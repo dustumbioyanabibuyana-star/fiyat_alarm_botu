@@ -23,6 +23,15 @@ TR_MONTHS = {
 }
 
 
+def _safe_price(val: Any) -> Optional[float]:
+    """Safely parses price to positive float, returning None for non-numeric, zero, or negative values."""
+    try:
+        f = float(val)
+        return f if f > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
 def parse_dt(date_val: Any) -> Optional[datetime]:
     """Safely converts an ISO or SQLite string timestamp to a datetime object."""
     if not date_val:
@@ -73,19 +82,37 @@ def analyze_discount(
     new_price: float,
     claimed_old_price: float,
     cross_store_matches: Optional[List[Dict[str, Any]]] = None,
+    exclude_current: bool = True,
 ) -> Dict[str, Any]:
     """
     Evaluates whether a reported price decrease represents a genuine discount
     or an artificial price hike disguised as a promotional campaign.
     Also produces an ultra-compact single-line badge for instant Telegram comprehension.
     """
+    now = datetime.now()
     history = db.get_product_history(product_id)
     valid_history = [
         h for h in history if h.get("price") and float(h["price"]) > 0
     ]
 
-    recorded_prices: List[float] = [float(h["price"]) for h in valid_history]
+    # Exclude current new_price snapshot if it was already recorded in DB
+    prior_history: List[Dict[str, Any]] = []
+    found_current = False
+    for h in reversed(valid_history):
+        h_price = float(h["price"])
+        h_dt = parse_dt(h.get("recorded_at"))
+        if (
+            exclude_current
+            and not found_current
+            and abs(h_price - new_price) < 0.001
+            and (h_dt is None or abs((now - h_dt).total_seconds()) < 120)
+        ):
+            found_current = True
+            continue
+        prior_history.append(h)
+    prior_history.reverse()
 
+    recorded_prices: List[float] = [float(h["price"]) for h in valid_history]
     if not recorded_prices:
         recorded_prices = [claimed_old_price, new_price]
 
@@ -93,6 +120,27 @@ def analyze_discount(
     min_recorded = min(recorded_prices)
     max_recorded = max(recorded_prices)
     all_time_lowest = min(min_recorded, new_price)
+
+    # 1. Enforce minimum history threshold before declaring fake discount
+    if len(valid_history) < 3:
+        return {
+            "product_id": product_id,
+            "new_price": new_price,
+            "claimed_old_price": claimed_old_price,
+            "median_price": median_price,
+            "median_type": "store",
+            "all_time_lowest": all_time_lowest,
+            "max_recorded": max_recorded,
+            "is_fake": False,
+            "real_discount_pct": 0.0,
+            "verdict": "🆕 <b>YENİ ÜRÜN:</b> Fiyat takibi başlatıldı.",
+            "compact_badge": "🆕 <b>YENİ ÜRÜN:</b> Fiyat takibi başlatıldı",
+            "history_count": len(valid_history),
+        }
+
+    # Prior history stats (excluding the current observation)
+    prior_prices = [float(h["price"]) for h in prior_history]
+    min_prior = min(prior_prices) if prior_prices else min_recorded
 
     # Check for artificial spike / fake discount:
     # 1. Claimed old price was inflated > 10% above regular median
@@ -104,28 +152,32 @@ def analyze_discount(
     if claimed_old_price > (median_price * 1.10) and new_price >= median_price:
         is_fake = True
         diff = new_price - median_price
-        diff_str = f"+{diff:,.2f} TL" if diff > 0 else "0 TL"
-        verdict = (
-            f"⚠️ <b>ŞÜPHELİ / SUNİ İNDİRİM:</b> Mağaza liste fiyatını suni olarak şişirmiş! "
-            f"İndirimli denen fiyat ({new_price:,.2f} TL), normal piyasa medyanına ({median_price:,.2f} TL) göre {diff_str} seviyesinde."
-        )
+        if diff > 0.01:
+            diff_str = f"+{diff:,.2f} TL"
+            verdict = (
+                f"⚠️ <b>ŞÜPHELİ / SUNİ İNDİRİM:</b> Mağaza liste fiyatını suni olarak şişirmiş! "
+                f"İndirimli denen fiyat ({new_price:,.2f} TL), normal mağaza medyanına ({median_price:,.2f} TL) göre {diff_str} seviyesinde."
+            )
+        else:
+            verdict = (
+                "⚠️ <b>ŞÜPHELİ / SUNİ İNDİRİM:</b> Liste fiyatı suni olarak yüksek tutulmuş, ürün standart medyan seviyesinde."
+            )
     elif new_price < median_price:
         is_fake = False
         real_saving = median_price - new_price
         real_discount_pct = (real_saving / median_price * 100.0) if median_price > 0 else 0.0
         verdict = (
-            f"✅ <b>GERÇEK FIRSAT:</b> Ürün normal medyan fiyatından ({median_price:,.2f} TL) "
+            f"✅ <b>GERÇEK FIRSAT:</b> Ürün normal mağaza medyan fiyatından ({median_price:,.2f} TL) "
             f"%{real_discount_pct:.1f} daha ucuza düştü!"
         )
     else:
         is_fake = False
         real_discount_pct = 0.0
-        verdict = "⚖️ <b>NORMAL FİYAT:</b> Fiyat geçmiş medyan piyasa seviyesinde."
+        verdict = "⚖️ <b>NORMAL FİYAT:</b> Fiyat geçmiş medyan mağaza seviyesinde."
 
     # -------------------------------------------------------------
-    # Compact Single-Line Badge Generation (Option 1)
+    # Compact Single-Line Badge Generation
     # -------------------------------------------------------------
-    now = datetime.now()
     compact_badge = ""
 
     # Find the historical entry with the lowest price
@@ -147,15 +199,17 @@ def analyze_discount(
         else:
             compact_badge = (
                 f"⚠️ <b>SAHTE İNDİRİM:</b> {status_text} | "
-                f"Piyasa medyanı: {format_price_tr(median_price)}"
+                f"Mağaza medyanı: {format_price_tr(median_price)}"
             )
+    elif new_price >= median_price:
+        compact_badge = f"⚖️ <b>NORMAL FİYAT:</b> Mağaza medyanı {format_price_tr(median_price)}"
     else:
-        # Genuine deal: determine if All-Time Low, Window Low, or Returning Low
+        # Genuine deal strictly below median: determine if All-Time Low, Window Low, or Returning Low
         cheaper_market = []
         if cross_store_matches:
             cheaper_market = [
                 m for m in cross_store_matches
-                if isinstance(m, dict) and m.get("price") and float(m["price"]) < (new_price - 0.50)
+                if isinstance(m, dict) and _safe_price(m.get("price")) is not None and _safe_price(m.get("price")) <= (new_price + 0.50)
             ]
 
         if cheaper_market:
@@ -163,19 +217,21 @@ def analyze_discount(
             c_store = cheapest.get("store", "Piyasa")
             c_price = format_price_tr(float(cheapest["price"]))
             compact_badge = f"🏷️ <b>MAĞAZA DİBİ:</b> Bu mağazadaki en düşük fiyat! (Piyasada daha uygun: {c_store} {c_price})"
-        elif new_price < (min_recorded - 0.01):
+        elif not prior_prices or new_price < (min_prior - 0.01):
             compact_badge = "🏆 <b>REKOR DİP:</b> Tüm zamanların en ucuzu!"
-        elif new_price <= (min_recorded + 0.01):
-            min_dt = parse_dt(min_entry.get("recorded_at")) if min_entry else None
+        elif new_price <= (min_prior + 0.01):
+            min_prior_entry = min(prior_history, key=lambda h: float(h["price"])) if prior_history else min_entry
+            min_dt = parse_dt(min_prior_entry.get("recorded_at")) if min_prior_entry else None
             days_ago = (now - min_dt).days if min_dt else 0
-            if days_ago >= 1 and lowest_date_str:
-                compact_badge = f"🏆 <b>REKOR DİP:</b> En son {days_ago} gün önce ({lowest_date_str}) bu fiyattaydı!"
+            prior_date_str = format_tr_date(min_dt)
+            if days_ago >= 1 and prior_date_str:
+                compact_badge = f"🏆 <b>REKOR DİP:</b> En son {days_ago} gün önce ({prior_date_str}) bu fiyattaydı!"
             else:
                 compact_badge = "🏆 <b>REKOR DİP:</b> Tüm zamanların en ucuzu!"
         else:
-            # new_price > min_recorded: check when was the last time price <= new_price
+            # new_price > min_prior: check when was the last time price <= new_price in prior_history
             lower_entries = [
-                h for h in valid_history
+                h for h in prior_history
                 if float(h["price"]) <= new_price and parse_dt(h.get("recorded_at"))
             ]
             if lower_entries:
@@ -183,18 +239,18 @@ def analyze_discount(
                     lower_entries, key=lambda h: parse_dt(h.get("recorded_at"))
                 )
                 dt_lower = parse_dt(most_recent_lower.get("recorded_at"))
-                days_ago = max(1, (now - dt_lower).days) if dt_lower else 0
+                days_ago = (now - dt_lower).days if dt_lower else 0
                 date_str = format_tr_date(dt_lower)
                 if days_ago >= 7 and date_str:
                     compact_badge = f"🏆 <b>REKOR DİP:</b> Son {days_ago} günün en ucuzu! (Önceki dip: {date_str})"
-                elif date_str:
+                elif days_ago >= 1 and date_str:
                     compact_badge = f"💎 <b>DİP FİYAT:</b> En son {days_ago} gün önce ({date_str}) bu fiyattaydı"
                 else:
                     compact_badge = f"💎 <b>DİP FİYAT:</b> Normal medyanın %{real_discount_pct:.1f} altında"
             else:
-                # Never saw a price this low in historical tracking window
+                # Never saw a price this low in prior historical tracking window
                 first_dt = min(
-                    (parse_dt(h.get("recorded_at")) for h in valid_history if parse_dt(h.get("recorded_at"))),
+                    (parse_dt(h.get("recorded_at")) for h in prior_history if parse_dt(h.get("recorded_at"))),
                     default=None
                 )
                 days_tracked = (now - first_dt).days if first_dt else 0
@@ -208,6 +264,7 @@ def analyze_discount(
         "new_price": new_price,
         "claimed_old_price": claimed_old_price,
         "median_price": median_price,
+        "median_type": "store",
         "all_time_lowest": all_time_lowest,
         "max_recorded": max_recorded,
         "is_fake": is_fake,

@@ -338,5 +338,5 @@ class TestSendTargetHit:
         assert "RYZEN 7800X3D AVI" in text
         assert "15.000 TL" in text
         assert "14.500 TL" in text
-        assert "Ürüne Git" in markup["inline_keyboard"][0][0]["text"]
+        assert any("Ürüne Git" in btn["text"] for row in markup["inline_keyboard"] for btn in row)
 
