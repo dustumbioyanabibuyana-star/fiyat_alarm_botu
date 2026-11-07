@@ -74,6 +74,14 @@ _CLUTTER_PATTERNS: List[re.Pattern] = [
     re.compile(r'\bs[üu]per\s*fiyat\b', re.IGNORECASE),
     re.compile(r'\bh[ıi]zl[ıi]\s*kargo\b', re.IGNORECASE),
     re.compile(r'\bayn[ıi]\s*g[üu]n\s*kargo\b', re.IGNORECASE),
+
+    # 6. Garanti & Distribütör etiketleri
+    re.compile(r'\b\d+\s*y[ıi]l\s*garanti(?:li)?\b', re.IGNORECASE),
+    re.compile(r'\b(?:ithalatç[ıi]|resmi\s*distribütör|türkiye)\s*garantili\b', re.IGNORECASE),
+    re.compile(r'\bhepsiburada\s*garantili\b', re.IGNORECASE),
+
+    # 7. Hediye & Satıcı Paket ekleri
+    re.compile(r'\+\s*(?:çanta|mouse|hediyeli|hediye|klavye|kulaklık|elektropasaj[^\s]*)\b', re.IGNORECASE),
 ]
 
 
@@ -108,20 +116,28 @@ def clean_search_query(title: str, category: str = "") -> str:
             cleaned = re.sub(r'\bmonit[öo]r(?:[üu])?\b', ' ', cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r'\b\d+(?:\.\d+)?\s*(?:ms|mprt)\b', ' ', cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r'\b\d+\s*hz\b', ' ', cleaned, flags=re.IGNORECASE)
-            cleaned = re.sub(r'\b(?:wqhd|qhd|uhd|fhd|2k|4k)\b', ' ', cleaned, flags=re.IGNORECASE)
-            cleaned = re.sub(r'\b(?:ips|va|qd-oled|oled|curved|kavisli|pivot|fast\s*va|rapid\s*ips)\b', ' ', cleaned, flags=re.IGNORECASE)
-            cleaned = re.sub(r'\b\d+(?:[.,]\d+)?\s*(?:"|\'\'|inç|inc)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:wqhd|uwqhd|qhd|uhd|fhd|2k|4k)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:ips|va|qd-oled|oled|curved|kavisli|pivot|fast\s*va|rapid\s*ips|ultrafast|pulsar)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d+(?:[.,]\d+)?\s*(?:"|\'\'|inç|inc|″)\b', ' ', cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r'\b(?:beyaz|siyah)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d+\s*cd(?:\/m2)?\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d{3,4}\s*x\s*\d{3,4}\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:dp\s*hdmi(?:\s*usb)?|hdmi(?:\s*\d*(?:\.\d+)?)?|displayport(?:\s*\d*(?:\.\d+)?)?|kvm|dahili\s*hoparl[öo]r|hoparl[öo]rl[üu]|anti-reflection|displayhdr(?:\s*true\s*black)?\s*\d*|clearmr\s*\d*|adaptive\s*sync|freesync|g-sync)\b', ' ', cleaned, flags=re.IGNORECASE)
 
         if "tv" in cat_lower or "televizyon" in cat_lower:
             cleaned = re.sub(r'\b\d+\s*cm\b', ' ', cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r'\b(?:uydu\s*al[ıi]c[ıi]l[ıi]|google\s*smart|smart\s*tv|google\s*tv|vidaa|titanos|webos\d*)\b', ' ', cleaned, flags=re.IGNORECASE)
-            cleaned = re.sub(r'\b(?:sqd|miniled|mini-led|qled|hi-qled|frameless|dolby\s*vision|ambilight(?:\s*tv)?|ai\s*sihirli\s*kumanda|hdr\d*)\b', ' ', cleaned, flags=re.IGNORECASE)
-            cleaned = re.sub(r'\b\d+(?:[.,]\d+)?\s*(?:"|\'\'|inç|inc)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:sqd|miniled|mini-led|qled|hi-qled|frameless|dolby\s*vision|dolby\s*atmos|ambilight(?:\s*tv)?|ai\s*sihirli\s*kumanda|hdr\d*)\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d+(?:[.,]\d+)?\s*(?:"|\'\'|inç|inc|″)\b', ' ', cleaned, flags=re.IGNORECASE)
             cleaned = re.sub(r'\b(?:4k\s*uhd|uhd|oled\s*evo)\b', ' ', cleaned, flags=re.IGNORECASE)
 
+        if any(l in cat_lower for l in ["laptop", "notebook", "dizüstü", "dizustu"]):
+            cleaned = re.sub(r'\b(?:ta[şs][ıi]nabilir\s*bilgisayar|gaming\s*laptop|oyuncu\s*bilgisayar[ıi])\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b\d+\s*w\b', ' ', cleaned, flags=re.IGNORECASE)
+            cleaned = re.sub(r'\b(?:wqxga|wuxga|fhd|qhd|uhd)\b', ' ', cleaned, flags=re.IGNORECASE)
+
         # Kategori aktifken tırnak ve eğik çizgileri temizle
-        cleaned = cleaned.replace('"', ' ').replace("'", ' ').replace('/', ' ').replace('\\', ' ')
+        cleaned = cleaned.replace('"', ' ').replace("'", ' ').replace('″', ' ').replace('/', ' ').replace('\\', ' ')
 
     # 2. Boş veya sadece ayraç/boşluk içeren parantezleri temizle (ör: `()`, `( , , )`, `[]`)
     for _ in range(2):

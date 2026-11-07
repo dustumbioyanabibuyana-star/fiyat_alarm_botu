@@ -27,32 +27,71 @@ except ImportError:
 from bs4 import BeautifulSoup
 
 from comparison_links import clean_search_query
-from hardware_parser import extract_hardware_spec, is_prebuilt_system, is_laptop
+from hardware_parser import (
+    extract_hardware_spec,
+    is_prebuilt_system,
+    is_laptop,
+    extract_brand,
+    extract_laptop_model_or_mpn,
+)
 
 logger = logging.getLogger("akakce_verifier")
 
 # Aksesuar anahtar kelimeleri (Münferit ürün ararken aksesuarla eşleşmeyi önler)
 _ACCESSORY_PATTERNS = [
-    "ekran koruyucu", "ekran koruyucu cam", "koruyucu cam", "kılıf", "kilif",
-    "çanta", "canta", "stand", "standı", "standi", "kolu", "askı aparatı", "aski aparati",
-    "kablo", "kablosu", "adaptör", "adaptor", "dönüştürücü", "donusturucu",
+    # TV & Monitör Aksesuarları
+    "kumanda", "kumandası", "uzaktan kumanda", "remote control", "remote",
+    "ekran koruyucu", "ekran koruyucu cam", "koruyucu cam", "koruma filmi", "koruma bandı",
+    "askı aparatı", "aski aparati", "duvar aparatı", "duvar askı", "duvar montaj",
+    "monitör kolu", "monitor kolu", "monitör ayağı", "monitor ayagi", "monitör standı", "monitor standi",
+    "stand", "standı", "standi", "kolu", "ayaklık", "ayakligi", "masa aparatı",
+    "gizlilik filtresi", "privacy filter", "temizleme seti", "temizleme spreyi",
+    # Kılıf, Çanta, Tutucu
+    "kılıf", "kilif", "kılıfı", "çanta", "canta", "çantası", "sleeve", "hard case",
+    "tutucu", "holder", "bracket", "braket", "destek aparatı", "ekran kartı destek",
+    "riser", "dikey montaj", "vertical mount",
+    # Kablo & Şarj & Adaptör
+    "kablo", "kablosu", "adaptör", "adaptor", "şarj aleti", "sarj aleti", "şarj cihazı",
+    "dönüştürücü", "donusturucu", "converter", "hub", "docking station",
+    # Soğutma & Termal
     "termal macun", "thermal paste", "termal pad", "thermal pad",
-    "bracket", "braket", "tutucu", "holder", "riser", "fan çoklayıcı", "splitter",
-    "su bloğu", "water block", "backplate", "arka plaka",
+    "laptop soğutucu", "notebook soğutucu", "soğutucu stand", "fan çoklayıcı", "splitter",
+    "su bloğu", "water block", "backplate", "arka plaka", "contact frame",
+    # Çevre Birimi Aksesuarları
+    "mouse pad", "mousepad", "mouse skate", "skates", "kulaklık standı", "kulaklık pedi",
+    "earpad", "bilek desteği", "wrist rest", "keycap", "tuş takımı", "switch seti",
+    # Uyumlu / Yan Sanayi Göstergeleri
+    "ile uyumlu", "için uyumlu", "icin uyumlu", "model uyumlu", "birebir uyumlu",
 ]
 
 
 def extract_model_identifiers(query: str) -> List[str]:
     """
-    Sorgudan model kodlarını çıkarır (örn: '55P8K', 'MS27UC', '271QRX', 'XG27WCS', '9800X3D').
-    Sadece harf-rakam kombinasyonlarını seçer; '144hz', '1ms', '55inc' gibi ölçü birimlerini eler.
+    Sorgudan model kodlarını çıkarır (örn: '55P8K', 'MS27UC', '271QRX', 'XG27WCS', '9800X3D', '83JE00WGTR').
+    Sadece harf-rakam kombinasyonlarını seçer; ölçü birimlerini, çözünürlükleri ve GPU/CPU
+    donanım isimlerini (RTX 5060, i7-13700HX vb.) model kodu olarak algılamaz.
     """
-    tokens = re.findall(r'\b[A-Za-z0-9\-_]{3,20}\b', query)
+    tokens = re.findall(r'\b[A-Za-z0-9\-_]{3,25}\b', query)
     codes = []
-    unit_pattern = re.compile(r'^\d+(?:hz|ms|gb|tb|inç|inc|cm|w|k)$', re.IGNORECASE)
+    unit_pattern = re.compile(
+        r'^\d+(?:hz|mhz|ms|mprt|gb|tb|inç|inc|cm|w|k|nit|cd|mm)$'
+        r'|^\d+x\d+$'
+        r'|^cl\d+$',
+        re.IGNORECASE,
+    )
+    component_pattern = re.compile(
+        r'^(?:RTX|GTX|RX|ARC)\s*\d{3,4}(?:TI|SUPER|XTX|XT|GRE)?$'
+        r'|^(?:I[3579]|R[3579])[\s-]*\d{4,5}[A-Z]*$'
+        r'|^\d{4,5}(?:HX|HK|H|HS|U|X3D|X|F|K|KF|T)$'
+        r'|^(?:DDR[345]|GDDR[567]|PCIE\d*|HDMI\d*|DP\d*|TYPEC|USB\d*)$'
+        r'|^(?:W11[PH]?|W10[PH]?|WIN11|WIN10|FREEDOS|FDOS)$'
+        r'|^(?:FHD|QHD|UWQHD|UHD|2K|4K|8K|WQXGA|WUXGA|OLED|IPS|VA)$',
+        re.IGNORECASE,
+    )
     for t in tokens:
+        clean_t = t.replace('-', '').replace('_', '')
         if re.search(r'\d', t) and re.search(r'[A-Za-z]', t):
-            if not unit_pattern.match(t):
+            if not unit_pattern.match(t) and not component_pattern.match(t) and not component_pattern.match(clean_t):
                 codes.append(t.upper())
     return codes
 
@@ -96,8 +135,8 @@ def _extract_seller_count(text: str) -> int:
 
 def _matches_model_guard(item_title: str, target_model: str) -> bool:
     """
-    Hedef modelin adını (ör: '9800X3D', 'RTX 5080', '271QRX') arama sonucundaki
-    ürün başlığı ile katı biçimde eşler.
+    Hedef modelin adını (ör: '9800X3D', 'RTX 5080', '271QRX', 'Lenovo 83JE00WGTR')
+    arama sonucundaki ürün başlığı ile katı biçimde eşler.
     Model ayrımını (örn: 9800X3D ile 7800X3D, 5080 ile 5070/5090) garanti eder.
     """
     if not target_model:
@@ -105,12 +144,11 @@ def _matches_model_guard(item_title: str, target_model: str) -> bool:
 
     title_norm = item_title.lower()
     target_norm = target_model.lower().strip()
-
-    # 1. Birebir kelime sınırı veya sıkıştırılmış eşleşme
-    compact_target = re.sub(r'[\s\-_]', '', target_norm)
     compact_title = re.sub(r'[\s\-_]', '', title_norm)
 
-    if compact_target not in compact_title:
+    # 1. Hedef modelin her bir parçasının başlıkta bulunması gerekir (örn: 'Lenovo' ve '83JE00WGTR')
+    target_tokens = [re.sub(r'[\s\-_]', '', tok) for tok in target_norm.split() if tok.strip()]
+    if not all(tok in compact_title for tok in target_tokens):
         return False
 
     # 2. Sayısal model çelişki koruması (7800X3D'nin 9800X3D sanılmasını önle)
@@ -128,10 +166,13 @@ def parse_akakce_search_html(
     html: str,
     target_model: str = "",
     query: str = "",
+    source_brand: str = "",
+    source_price: float = 0.0,
 ) -> Optional[Dict[str, Any]]:
     """
-    Akakçe arama sayfası HTML'ini ayrıştırır, donanım modeli kalkanından ve
-    aksesuar filtresinden geçen en ucuz ürünü, fiyatını, satıcı sayısını ve doğrudan linkini döndürür.
+    Akakçe arama sayfası HTML'ini ayrıştırır, donanım modeli kalkanından,
+    marka uyumluluk kontrolünden ve aksesuar filtresinden geçen en uygun
+    ürünü, fiyatını, satıcı sayısını ve doğrudan linkini döndürür.
     """
     if not html:
         return None
@@ -141,7 +182,7 @@ def parse_akakce_search_html(
 
     # Orijinal sorgunun kendisi aksesuar aramıyorsa, arama sonuçlarındaki aksesuarları filtrele
     q_lower = (query or "").lower()
-    is_query_accessory = any(ak in q_lower for ak in ["kılıf", "kilif", "ekran koruyucu", "koruyucu", "stand", "braket", "bracket", "kablo", "adaptör", "adaptor"])
+    is_query_accessory = any(ak in q_lower for ak in ["kılıf", "kilif", "ekran koruyucu", "koruyucu", "stand", "braket", "bracket", "kablo", "adaptör", "adaptor", "kumanda"])
 
     model_codes = extract_model_identifiers(query) if (query and not target_model) else []
 
@@ -156,21 +197,31 @@ def parse_akakce_search_html(
         if price_val is None or price_val <= 0:
             continue
 
+        # 1. Fiyat Mantık Kalkanı (50 bin TL'lik TV/Laptop'un 800 TL'lik aksesuarla eşleşmesini önler)
+        if source_price > 1000.0 and price_val < (source_price * 0.20):
+            continue
+
         item_title = (link_tag.get("title") or link_tag.get_text(strip=True) or "").strip()
         if not item_title:
             continue
 
         item_title_lower = item_title.lower()
 
-        # 1. Aksesuar Kalkanı (Ana ürün yerine kılıf / ekran koruyucu / braket eşleşmesini önle)
+        # 2. Aksesuar Kalkanı (Ana ürün yerine kılıf / ekran koruyucu / kumanda / braket eşleşmesini önle)
         if not is_query_accessory and any(ap in item_title_lower for ap in _ACCESSORY_PATTERNS):
             continue
+
+        # 3. Marka Uyuşmazlığı Kalkanı (Lenovo ürünün Acer ile, Casper'ın Lenovo ile eşleşmesini engeller)
+        if source_brand:
+            cand_brand = extract_brand(item_title)
+            if cand_brand and cand_brand.lower() != source_brand.lower():
+                continue
 
         href = link_tag.get("href", "")
         if not href or href.startswith("javascript:") or href == "#":
             continue
 
-        # 2. Model eşleşme kontrolü
+        # 4. Model eşleşme kontrolü
         if target_model:
             if not _matches_model_guard(item_title, target_model):
                 continue
@@ -249,7 +300,12 @@ def build_akakce_search_query(
         spec_dict = extract_hardware_spec(title, category)
 
     target_model = ""
-    if not is_laptop_product:
+    if is_laptop_product:
+        # Laptoptan üretici parça kodu (MPN/MTM) veya sade model çıkar
+        laptop_mpn = extract_laptop_model_or_mpn(title)
+        if laptop_mpn:
+            target_model = laptop_mpn
+    else:
         # Sadece münferit donanım veya monitör ise model/gpu/cpu kullan
         if spec_dict.get("model"):
             target_model = str(spec_dict["model"]).strip()
@@ -339,8 +395,16 @@ def verify_product_price(
             logger.debug(f"[AkakceVerifier] Arama basarisiz (HTTP {resp.status_code}): {search_query}")
             return None
 
+        source_brand = extract_brand(title) or ""
+
         # 3. HTML ayrıştırma ve model koruması
-        parsed = parse_akakce_search_html(resp.text, target_model=target_model, query=search_query)
+        parsed = parse_akakce_search_html(
+            resp.text,
+            target_model=target_model,
+            query=search_query,
+            source_brand=source_brand,
+            source_price=current_price,
+        )
         if not parsed:
             logger.debug(f"[AkakceVerifier] Eslesen Akakce urunu bulunamadi: {search_query} (Hedef: {target_model})")
             return None

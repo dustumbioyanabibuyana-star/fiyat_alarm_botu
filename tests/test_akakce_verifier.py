@@ -466,5 +466,94 @@ def test_parse_akakce_search_html_model_code_enforced():
     assert res is None, "TCL TV must be rejected when searching for ASUS monitor MS27UC"
 
 
+def test_parse_akakce_search_html_tv_remote_filtered():
+    """Verifies that TV remote controls (kumanda) and compatible accessories are strictly filtered."""
+    from akakce_verifier import parse_akakce_search_html
+
+    html_remote = """
+    <div id="APL">
+      <ul>
+        <li>
+          <a href="/kumanda/tcl-65p8k.html" title="Tcl İle Uyumlu Model 65P8k Mikrofonlu Google Qled Tv Kumandası">
+            Tcl İle Uyumlu Model 65P8k Mikrofonlu Google Qled Tv Kumandası
+          </a>
+          <span class="pt_v9">810,00 TL+1 FİYAT</span>
+        </li>
+        <li>
+          <a href="/televizyon/tcl-65p8k.html" title="TCL 65P8K 4K Ultra HD 65 165 Ekran Uydu Alıcılı Google Smart QLED TV">
+            TCL 65P8K 4K Ultra HD 65" 165 Ekran Uydu Alıcılı Google Smart QLED TV
+          </a>
+          <span class="pt_v9">44.998,10 TL+25 FİYAT</span>
+        </li>
+      </ul>
+    </div>
+    """
+    res = parse_akakce_search_html(html_remote, query="TCL 65P8K 144 Hz TV", source_price=49999.0)
+    assert res is not None
+    assert "Kumandası" not in res["canonical_model"]
+    assert "TCL 65P8K" in res["canonical_model"]
+    assert pytest.approx(res["lowest_price"], 0.01) == 44998.10
+    assert res["seller_count"] == 25
+
+
+def test_parse_akakce_search_html_brand_guard():
+    """Verifies that cross-brand matches (e.g. Acer laptop when searching for Lenovo) are strictly rejected."""
+    from akakce_verifier import parse_akakce_search_html
+
+    html_cross_brand = """
+    <div id="APL">
+      <ul>
+        <li>
+          <a href="/laptop/acer-nitro-5050.html" title="Acer Nitro V 15 ANV15-52-504A i5-13420H 8 GB 512 GB SSD RTX5050 15.6 Gaming Laptop">
+            Acer Nitro V 15 ANV15-52-504A i5-13420H 8 GB 512 GB SSD RTX5050 15.6" Gaming Laptop
+          </a>
+          <span class="pt_v9">51.848,99 TL+6 FİYAT</span>
+        </li>
+      </ul>
+    </div>
+    """
+    # Searching for Lenovo laptop with source_brand="Lenovo"
+    res = parse_akakce_search_html(html_cross_brand, query="Lenovo LOQ 15IRX10 RTX5050", source_brand="Lenovo")
+    assert res is None, "Acer laptop candidate must be rejected when source_brand is Lenovo"
+
+
+def test_parse_akakce_search_html_price_sanity_guard():
+    """Verifies that extreme price discrepancies (< 20% of store price on high-value items) are rejected."""
+    from akakce_verifier import parse_akakce_search_html
+
+    html_accessory_cheap = """
+    <div id="APL">
+      <ul>
+        <li>
+          <a href="/laptop-canta/lenovo.html" title="Lenovo Uyumlu 15.6 Su Geçirmez Sırt Çantası">
+            Lenovo Uyumlu 15.6" Su Geçirmez Sırt Çantası
+          </a>
+          <span class="pt_v9">950,00 TL+4 FİYAT</span>
+        </li>
+      </ul>
+    </div>
+    """
+    res = parse_akakce_search_html(html_accessory_cheap, query="Lenovo LOQ 15IRX10", source_price=75000.0)
+    assert res is None, "Sub-20% price candidate must be rejected as an accessory or false match"
+
+
+def test_extract_brand_and_laptop_mpn():
+    """Verifies brand and MPN extraction for major laptop brands."""
+    from hardware_parser import extract_brand, extract_laptop_model_or_mpn
+
+    assert extract_brand("LENOVO LOQ 15IRX10") == "Lenovo"
+    assert extract_brand("ASUS TUF Gaming A15") == "Asus"
+    assert extract_brand("CASPER Excalibur G880") == "Casper"
+    assert extract_brand("MacBook Pro MJ2G4TU/A") == "Apple"
+    assert extract_brand("ACER Nitro V 15") == "Acer"
+    assert extract_brand("TCL 65P8K") == "TCL"
+
+    assert extract_laptop_model_or_mpn("LENOVO LOQ 15IRX10 ... 83JE00WGTR") == "Lenovo 83JE00WGTR"
+    assert extract_laptop_model_or_mpn("ASUS TUF Gaming A15 FA506NCG-HN265 ...") == "Asus FA506NCG-HN265"
+    assert extract_laptop_model_or_mpn("MacBook Pro MJ2G4TU/A M5 Pro ...") == "MJ2G4TU/A"
+    assert extract_laptop_model_or_mpn("CASPER Excalibur G880.1362-DF60A-C ...") == "Casper G880"
+
+
+
 
 

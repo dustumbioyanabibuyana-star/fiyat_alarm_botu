@@ -438,3 +438,106 @@ def format_spec_summary(spec: Optional[Dict[str, Any]]) -> str:
             items.append(val.strip())
 
     return " | ".join(items)
+
+
+def extract_brand(text: str) -> Optional[str]:
+    """
+    Metinden teknoloji / donanım markasını tespit eder ve normalize eder.
+    Alt markaları (ROG -> Asus, Legion -> Lenovo, Victus -> HP vb.) ana markaya bağlar.
+    """
+    if not text:
+        return None
+    t = text.lower()
+
+    # 1. Öncelikli Alt Markalar (Doğrudan ana markaya eşlenir)
+    sub_brands = [
+        (r'\b(?:rog|tuf\s*gaming|tuf|proart)\b', "Asus"),
+        (r'\b(?:legion|loq|ideapad|thinkpad)\b', "Lenovo"),
+        (r'\b(?:nitro|predator|aspire|swift)\b', "Acer"),
+        (r'\b(?:victus|omen|pavilion)\b', "HP"),
+        (r'\b(?:excalibur|nirvana)\b', "Casper"),
+        (r'\b(?:tulpar|abra|huma|semruk)\b', "Monster"),
+        (r'\b(?:aorus|aero)\b', "Gigabyte"),
+        (r'\b(?:odyssey)\b', "Samsung"),
+        (r'\b(?:ultragear)\b', "LG"),
+        (r'\b(?:evnia)\b', "Philips"),
+        (r'\b(?:zowie)\b', "BenQ"),
+        (r'\b(?:macbook)\b', "Apple"),
+        (r'\b(?:alienware)\b', "Dell"),
+    ]
+    for pattern, brand in sub_brands:
+        if re.search(pattern, t):
+            return brand
+
+    # 2. Ana Markalar
+    primary_brands = [
+        "Apple", "Asus", "Lenovo", "Acer", "MSI", "Dell", "HP", "Casper", "Monster",
+        "Gigabyte", "Samsung", "LG", "Philips", "TCL", "BenQ", "ViewSonic", "AOC",
+        "Sony", "Toshiba", "Hisense", "Vestel", "Grundig", "Onvo", "Next", "Xiaomi",
+        "Huawei", "Honor", "Palit", "Gainward", "Galax", "Inno3D", "Zotac", "Sapphire",
+        "PowerColor", "XFX", "ASRock", "Colorful", "PNY", "Leadtek", "Afox",
+        "Corsair", "Kingston", "G.Skill", "Crucial", "TeamGroup", "Team", "Patriot",
+        "TwinMOS", "Hiksemi", "Hikvision", "Kioxia", "Western Digital", "WD",
+        "Seagate", "Lexar", "Silicon Power", "Goodram", "Adata", "XPG", "Netac",
+        "Logitech", "Razer", "SteelSeries", "HyperX", "Glorious", "Wooting", "Pulsar"
+    ]
+    for b in primary_brands:
+        pattern = r'\b' + re.escape(b.lower()) + r'\b'
+        if re.search(pattern, t):
+            return b
+
+    return None
+
+
+def extract_laptop_model_or_mpn(title: str) -> Optional[str]:
+    """
+    Laptop başlığından üretici parça kodunu (MPN/MTM) veya sadeleştirilmiş model serisini çıkarır.
+    Akakçe aramalarında tam isabetli sonuç almayı sağlar.
+    """
+    if not title:
+        return None
+
+    brand = extract_brand(title) or ""
+
+    # 1. Apple Parça Kodu (örn: MDHE4TU/A, MJ2G4TU/A)
+    m_apple = re.search(r'\b([A-Z0-9]{5,7}/[A-Z])\b', title, re.IGNORECASE)
+    if m_apple:
+        return m_apple.group(1).upper()
+
+    # 2. Lenovo MTM Kodu (örn: 83JE00WGTR, 83F3008BTR, 82XV00NJTX)
+    m_lenovo = re.search(r'\b(8[0-9][A-Z0-9]{6,8}(?:TR|TX)?)\b', title, re.IGNORECASE)
+    if m_lenovo and (brand == "Lenovo" or not brand):
+        return f"Lenovo {m_lenovo.group(1).upper()}"
+
+    # 3. Asus Model/Parça Kodu (örn: FA506NCG-HN265, G614PH-RV056, FX608JHI-TU231)
+    m_asus = re.search(r'\b([A-Za-z0-9]{5,8}-[A-Za-z0-9]{4,7})\b', title)
+    if m_asus:
+        part1 = m_asus.group(1).split('-')[0]
+        if any(ch.isdigit() for ch in part1) and any(ch.isalpha() for ch in part1):
+            if brand == "Asus" or not brand:
+                return f"Asus {m_asus.group(1).upper()}"
+
+    # 4. Acer Part Kodu (örn: NH.QZ8EY.003, NX.KSJEY.001)
+    m_acer = re.search(r'\b([A-Z]{2}\.[A-Z0-9]{5,7}\.\d{3})\b', title, re.IGNORECASE)
+    if m_acer:
+        return f"Acer {m_acer.group(1).upper()}"
+
+    # 5. Casper Model Kodu (örn: G870.240H-BV60X-C -> G870, G880, S100)
+    m_casper = re.search(r'\b([GS]\d{3,4})\.[A-Za-z0-9\-]+\b', title, re.IGNORECASE)
+    if m_casper:
+        return f"Casper {m_casper.group(1).upper()}"
+
+    # 6. MSI Model Kodu (örn: A2XWIG-090XTR, B2WJ-022TR, B13VGK-1036TR)
+    m_msi = re.search(r'\b([A-Z0-9]{4,8}-\d{3,5}(?:TR|XTR)?)\b', title, re.IGNORECASE)
+    if m_msi and (brand == "MSI" or not brand):
+        return f"MSI {m_msi.group(1).upper()}"
+
+    # 7. HP Parça Kodu (örn: 80D31EA, 16-AP0032NT)
+    m_hp_ea = re.search(r'\b([0-9][A-Z0-9]{5}EA)\b', title, re.IGNORECASE)
+    if m_hp_ea:
+        return f"HP {m_hp_ea.group(1).upper()}"
+    m_hp_omen = re.search(r'\b(\d{2}-[A-Za-z0-9]{6,8})\b', title, re.IGNORECASE)
+    if m_hp_omen and (brand == "HP" or not brand):
+        return f"HP {m_hp_omen.group(1).upper()}"
+
+    return None
