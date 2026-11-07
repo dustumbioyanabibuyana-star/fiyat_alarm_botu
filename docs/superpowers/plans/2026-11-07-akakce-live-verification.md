@@ -42,11 +42,11 @@
 - Modify: `database.py`
 - Test: `tests/test_akakce_verifier.py`
 
-- [ ] **Step 1:** `tests/test_akakce_verifier.py` dosyasını oluştur ve `get_market_benchmark` / `save_market_benchmark` için başarısız olan (failing) testleri yaz.
-- [ ] **Step 2:** `tests/test_akakce_verifier.py` testini çalıştır ve başarısız olduğunu doğrula (`pytest tests/test_akakce_verifier.py`).
-- [ ] **Step 3:** `database.py` içine `market_benchmarks` tablosunu ve `get_market_benchmark(search_key, max_age_hours=2)` ile `save_market_benchmark(...)` metotlarını ekle.
-- [ ] **Step 4:** Testleri tekrar çalıştır ve veritabanı önbellekleme testlerinin geçtiğini doğrula.
-- [ ] **Step 5:** Commit yap: `git commit -m "feat(db): add market_benchmarks table and cache methods for price comparison"`.
+- [x] **Step 1:** `tests/test_akakce_verifier.py` dosyasını oluştur ve `get_market_benchmark` / `save_market_benchmark` için başarısız olan (failing) testleri yaz.
+- [x] **Step 2:** `tests/test_akakce_verifier.py` testini çalıştır ve başarısız olduğunu doğrula (`pytest tests/test_akakce_verifier.py`).
+- [x] **Step 3:** `database.py` içine `market_benchmarks` tablosunu ve `get_market_benchmark(search_key, max_age_hours=2)` ile `save_market_benchmark(...)` metotlarını ekle.
+- [x] **Step 4:** Testleri tekrar çalıştır ve veritabanı önbellekleme testlerinin geçtiğini doğrula.
+- [x] **Step 5:** Commit yap: `git commit -m "feat(db): add market_benchmarks table and cache methods for price comparison"`.
 
 ---
 
@@ -56,16 +56,16 @@
 - Create: `akakce_verifier.py`
 - Test: `tests/test_akakce_verifier.py`
 
-- [ ] **Step 1:** `tests/test_akakce_verifier.py` içine Akakçe arama HTML ayrıştırma, token eşleme (9800X3D vs 7800X3D filtresi), en ucuz fiyat çıkarma ve timeout toleransı testlerini yaz.
-- [ ] **Step 2:** Testleri çalıştır ve eksik modül nedeniyle başarısız olduğunu doğrula.
-- [ ] **Step 3:** `akakce_verifier.py` dosyasını oluştur:
+- [x] **Step 1:** `tests/test_akakce_verifier.py` içine Akakçe arama HTML ayrıştırma, token eşleme (9800X3D vs 7800X3D filtresi), en ucuz fiyat çıkarma ve timeout toleransı testlerini yaz.
+- [x] **Step 2:** Testleri çalıştır ve eksik modül nedeniyle başarısız olduğunu doğrula.
+- [x] **Step 3:** `akakce_verifier.py` dosyasını oluştur:
   - `clean_search_query` ve `hardware_parser` kullanarak anahtar model kelimelerini belirle.
   - `curl_cffi` ile `https://www.akakce.com/arama/?q=...` sorgula (`impersonate="chrome124"`).
   - HTML'den ürün adaylarını ayrıştır, model token korumasını uygula.
   - En ucuz fiyatı, satıcı sayısını ve doğrudan ürün URL'sini döndür.
   - `Database` önbelleğini kontrol et ve güncelle.
-- [ ] **Step 4:** Testleri çalıştır ve tüm birim testlerin geçtiğini doğrula (`pytest tests/test_akakce_verifier.py`).
-- [ ] **Step 5:** Commit yap: `git commit -m "feat: implement akakce_verifier with model guard and curl_cffi"`.
+- [x] **Step 4:** Testleri çalıştır ve tüm birim testlerin geçtiğini doğrula (`pytest tests/test_akakce_verifier.py`).
+- [x] **Step 5:** Commit yap: `git commit -m "feat: implement akakce_verifier with model guard and curl_cffi"`.
 
 ---
 
@@ -76,15 +76,15 @@
 - Modify: `notifier.py`
 - Test: `tests/test_akakce_verifier.py`
 
-- [ ] **Step 1:** `tests/test_akakce_verifier.py` içine Akakçe doğrulama verisine göre:
+- [x] **Step 1:** `tests/test_akakce_verifier.py` içine Akakçe doğrulama verisine göre:
   - Mağaza fiyatı Akakçe'den yüksekse sahte indirim uyarısı üretme,
   - Mağaza fiyatı Akakçe'den düşük veya eşitse piyasa rekoru rozeti üretme,
   - Akakçe butonunu doğrudan ürün URL'si ile güncelleme testlerini yaz.
-- [ ] **Step 2:** Testleri çalıştır ve başarısız olduğunu doğrula.
-- [ ] **Step 3:** `analytics.py` içindeki `analyze_discount` fonksiyonuna `akakce_benchmark: Optional[Dict[str, Any]] = None` parametresini ekle; piyasa karşılaştırma mantığını entegre et.
-- [ ] **Step 4:** `notifier.py` içindeki `format_price_drop_message` ve `_build_action_buttons` fonksiyonlarını Akakçe rozeti ve doğrudan URL destekleyecek şekilde güncelle.
-- [ ] **Step 5:** Testleri çalıştır ve geçtiğini doğrula (`pytest tests/test_akakce_verifier.py`).
-- [ ] **Step 6:** Commit yap: `git commit -m "feat(notifier): integrate akakce benchmark badge and direct link buttons"`.
+- [x] **Step 2:** Testleri çalıştır ve başarısız olduğunu doğrula.
+- [x] **Step 3:** `analytics.py` içindeki `analyze_discount` fonksiyonuna `akakce_benchmark: Optional[Dict[str, Any]] = None` parametresini ekle; piyasa karşılaştırma mantığını entegre et.
+- [x] **Step 4:** `notifier.py` içindeki `format_price_drop_message` ve `_build_action_buttons` fonksiyonlarını Akakçe rozeti ve doğrudan URL destekleyecek şekilde güncelle.
+- [x] **Step 5:** Testleri çalıştır ve geçtiğini doğrula (`pytest tests/test_akakce_verifier.py`).
+- [x] **Step 6:** Commit yap: `git commit -m "feat(notifier): integrate akakce benchmark badge and direct link buttons"`.
 
 ---
 
@@ -94,10 +94,10 @@
 - Modify: `main.py`
 - Test: `tests/test_akakce_verifier.py`
 
-- [ ] **Step 1:** `tests/test_akakce_verifier.py` içine `main.py` motorunun fiyat düşüşü anında `verify_product_price` çağrısını ve hata anında kesintisiz devam edişini doğrulayan entegrasyon testini yaz.
-- [ ] **Step 2:** `main.py` içinde fiyat düşüşü tespit edildiğinde (yalnızca bildirim gönderilecek ürünler için) `akakce_verifier` sorgusunu çalıştıracak kodu ekle.
-- [ ] **Step 3:** Tüm test paketini çalıştır (`pytest`) ve 757+ testin tamamının yeşil olduğunu doğrula.
-- [ ] **Step 4:** Commit yap: `git commit -m "feat(engine): wire akakce verification into main price drop pipeline"`.
+- [x] **Step 1:** `tests/test_akakce_verifier.py` içine `main.py` motorunun fiyat düşüşü anında `verify_product_price` çağrısını ve hata anında kesintisiz devam edişini doğrulayan entegrasyon testini yaz.
+- [x] **Step 2:** `main.py` içinde fiyat düşüşü tespit edildiğinde (yalnızca bildirim gönderilecek ürünler için) `akakce_verifier` sorgusunu çalıştıracak kodu ekle.
+- [x] **Step 3:** Tüm test paketini çalıştır (`pytest`) ve 757+ testin tamamının yeşil olduğunu doğrula.
+- [x] **Step 4:** Commit yap: `git commit -m "feat(engine): wire akakce verification into main price drop pipeline"`.
 
 ---
 
@@ -106,7 +106,7 @@
 **Files:**
 - Verify: Canlı bot ve senkronizasyon
 
-- [ ] **Step 1:** Canlı `test_alarm.py` veya CLI test betiği ile gerçekçi bir 9800X3D senaryosunu test et.
-- [ ] **Step 2:** Değişiklikleri `c:\Users\Abrex\Documents\Yapı Nişi v2\fiyat_alarm_botu` kopyasına senkronize et.
-- [ ] **Step 3:** GitHub'a pushla (`git push origin master`).
-- [ ] **Step 4:** Canlı bot sürecini güvenli şekilde yeniden başlat ve logları doğrula.
+- [x] **Step 1:** Canlı `test_alarm.py` veya CLI test betiği ile gerçekçi bir 9800X3D senaryosunu test et.
+- [x] **Step 2:** Değişiklikleri `c:\Users\Abrex\Documents\Yapı Nişi v2\fiyat_alarm_botu` kopyasına senkronize et.
+- [x] **Step 3:** GitHub'a pushla (`git push origin master`).
+- [x] **Step 4:** Canlı bot sürecini güvenli şekilde yeniden başlat ve logları doğrula.
