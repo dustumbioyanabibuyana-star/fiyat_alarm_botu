@@ -1,0 +1,314 @@
+"""
+Akakçe Canlı Doğrulama ve Sahte İndirim Kalkanı (`akakce_verifier.py`)
+
+Bir mağazada indirim / fiyat düşüşü tespit edildiğinde (Telegram alarmı öncesinde):
+1. Akakçe arama sayfasını `curl_cffi` (Chrome taklidi) ile anlık sorgular.
+2. Donanım model kalkanı (Hardware Model Guard) ile 7800X3D / RTX 5070 gibi alakasız
+   popüler/sponsorlu sonuçları eler, yalnızca hedef modelin fiyatlarını inceler.
+3. Piyasadaki en ucuz satıcı fiyatını ve doğrudan ürün URL'sini çıkarır.
+4. Çekilen veriyi SQLite `market_benchmarks` tablosuna 2 saatlik TTL ile kaydeder.
+5. İndirimin gerçek mi (tüm piyasadan ucuz mu) yoksa sahte mi (piyasa üstünde mi)
+   olduğunu analiz eder.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any, Dict, List, Optional, Tuple, Union
+from urllib.parse import quote_plus
+
+try:
+    from curl_cffi import requests
+except ImportError:
+    import requests  # type: ignore
+
+from bs4 import BeautifulSoup
+
+from comparison_links import clean_search_query
+from hardware_parser import extract_hardware_spec
+
+logger = logging.getLogger("akakce_verifier")
+
+
+def _safe_float_price(price_str: str) -> Optional[float]:
+    """
+    Akakçe fiyat metinlerini ('22.795,78 TL+123 FİYAT', '22.999TL', '480,22 TL')
+    temizleyip float değere dönüştürür.
+    """
+    if not price_str:
+        return None
+    # 22.795,78 veya 22.999 veya 480,22 formatını yakala
+    match = re.search(r'(\d+(?:\.\d{3})*(?:,\d+)?|\d+(?:,\d+)?)\s*(?:TL|tl)', price_str)
+    if not match:
+        match = re.search(r'(\d+(?:\.\d{3})*(?:,\d+)?)', price_str)
+    if not match:
+        return None
+
+    raw_num = match.group(1).replace(".", "").replace(",", ".")
+    try:
+        val = float(raw_num)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
+def _extract_seller_count(text: str) -> int:
+    """
+    Metindeki satıcı sayısını ('+123 FİYAT', '124 satıcı', '1 satıcı') çıkarır.
+    """
+    if not text:
+        return 1
+    match = re.search(r'\+?(\d+)\s*(?:F[İI]YAT|sat[ıi]c[ıi])', text, re.IGNORECASE)
+    if match:
+        try:
+            return int(match.group(1))
+        except ValueError:
+            return 1
+    return 1
+
+
+def _matches_model_guard(item_title: str, target_model: str) -> bool:
+    """
+    Hedef modelin adını (ör: '9800X3D', 'RTX 5080', '271QRX') arama sonucundaki
+    ürün başlığı ile katı biçimde eşler.
+    Model ayrımını (örn: 9800X3D ile 7800X3D, 5080 ile 5070/5090) garanti eder.
+    """
+    if not target_model:
+        return True
+
+    title_norm = item_title.lower()
+    target_norm = target_model.lower().strip()
+
+    # 1. Birebir kelime sınırı veya sıkıştırılmış eşleşme
+    compact_target = re.sub(r'[\s\-_]', '', target_norm)
+    compact_title = re.sub(r'[\s\-_]', '', title_norm)
+
+    if compact_target not in compact_title:
+        return False
+
+    # 2. Sayısal model çelişki koruması (7800X3D'nin 9800X3D sanılmasını önle)
+    target_digits = re.findall(r'\d{3,5}', target_norm)
+    if target_digits:
+        main_num = target_digits[0]
+        title_digits = re.findall(r'\d{3,5}', title_norm)
+        if main_num not in title_digits:
+            return False
+
+    return True
+
+
+def parse_akakce_search_html(
+    html: str,
+    target_model: str = ""
+) -> Optional[Dict[str, Any]]:
+    """
+    Akakçe arama sayfası HTML'ini ayrıştırır, donanım modeli kalkanından geçen
+    en ucuz ürünü, fiyatını, satıcı sayısını ve doğrudan linkini döndürür.
+    """
+    if not html:
+        return None
+
+    soup = BeautifulSoup(html, "html.parser")
+    candidates: List[Dict[str, Any]] = []
+
+    for li in soup.select("li"):
+        price_tag = li.select_one(".pt_v8, .price, .pr_v8, span.pt")
+        link_tag = li.select_one("a[href*='fiyati,'], a[href*='.html'], a")
+        if not price_tag or not link_tag:
+            continue
+
+        raw_price = price_tag.get_text(strip=True)
+        price_val = _safe_float_price(raw_price)
+        if price_val is None or price_val <= 0:
+            continue
+
+        item_title = (link_tag.get("title") or link_tag.get_text(strip=True) or "").strip()
+        if not item_title:
+            continue
+
+        href = link_tag.get("href", "")
+        if not href or href.startswith("javascript:") or href == "#":
+            continue
+
+        # Model eşleşme kontrolü
+        if target_model and not _matches_model_guard(item_title, target_model):
+            continue
+
+        seller_count = _extract_seller_count(raw_price) or _extract_seller_count(li.get_text())
+
+        if href.startswith("/"):
+            direct_url = f"https://www.akakce.com{href}"
+        elif href.startswith("http"):
+            direct_url = href
+        else:
+            direct_url = f"https://www.akakce.com/{href}"
+
+        candidates.append({
+            "canonical_model": item_title,
+            "lowest_price": price_val,
+            "seller_count": seller_count,
+            "direct_url": direct_url,
+        })
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda x: x["lowest_price"])
+    return candidates[0]
+
+
+def normalize_search_key(text: str) -> str:
+    """Normalizes search string into canonical cache key."""
+    t = text.lower().strip()
+    t = re.sub(r'\b(islemci|işlemci|ekran karti|ekran kartı|oyuncu monitörü|monitör|monitor)\b', ' ', t)
+    t = re.sub(r'\s+', ' ', t).strip()
+    return t
+
+
+def build_akakce_search_query(
+    title: str,
+    category: str = "",
+    hardware_spec: Optional[Union[Dict[str, Any], str]] = None
+) -> Tuple[str, str, str]:
+    """
+    Ürün başlığı, kategori ve donanım özelliklerinden Akakçe arama sorgusu,
+    hedef model (target_model) ve önbellek anahtarını (search_key) üretir.
+    Döndürür: (search_query, target_model, search_key)
+    """
+    spec_dict: Dict[str, Any] = {}
+    if isinstance(hardware_spec, dict):
+        spec_dict = hardware_spec
+    elif isinstance(hardware_spec, str) and hardware_spec.strip():
+        try:
+            parsed = json.loads(hardware_spec)
+            if isinstance(parsed, dict):
+                spec_dict = parsed
+        except Exception:
+            spec_dict = {}
+
+    if not spec_dict:
+        spec_dict = extract_hardware_spec(title, category)
+
+    target_model = ""
+    if spec_dict.get("model"):
+        target_model = str(spec_dict["model"]).strip()
+    elif spec_dict.get("gpu"):
+        target_model = str(spec_dict["gpu"]).strip()
+    elif spec_dict.get("cpu"):
+        target_model = str(spec_dict["cpu"]).strip()
+
+    clean_q = clean_search_query(title, category=category)
+    clean_q = re.sub(r'\b(islemci|işlemci|ekran karti|ekran kartı)\b', ' ', clean_q, flags=re.IGNORECASE)
+    clean_q = re.sub(r'\s+', ' ', clean_q).strip()
+
+    if target_model:
+        search_query = target_model
+        search_key = normalize_search_key(target_model)
+    else:
+        search_query = clean_q
+        search_key = normalize_search_key(clean_q)
+
+    return search_query, target_model, search_key
+
+
+def verify_product_price(
+    title: str,
+    category: str = "",
+    current_price: float = 0.0,
+    hardware_spec: Optional[Union[Dict[str, Any], str]] = None,
+    db: Optional[Any] = None,
+    timeout: float = 6.0
+) -> Optional[Dict[str, Any]]:
+    """
+    Ürünün Akakçe piyasa taban fiyatını sorgular.
+    Önce SQLite önbelleğine bakar (2 saat TTL). Önbellek yoksa canlı sorgu yapar.
+    Hata anında (timeout, HTTP ban) `None` döner ve botu asla aksatmaz (Fail-Safe).
+    """
+    try:
+        search_query, target_model, search_key = build_akakce_search_query(title, category, hardware_spec)
+        if not search_key:
+            return None
+
+        # 1. Önce SQLite önbellek kontrolü (2 saat geçerlilik)
+        if db is not None and hasattr(db, "get_market_benchmark"):
+            cached = db.get_market_benchmark(search_key, max_age_hours=2.0)
+            if not cached and search_query != search_key:
+                cached = db.get_market_benchmark(search_query.lower(), max_age_hours=2.0)
+
+            if cached:
+                lowest_p = float(cached["lowest_price"])
+                diff = current_price - lowest_p
+                pct = ((current_price - lowest_p) / lowest_p) * 100.0 if lowest_p > 0 else 0.0
+                return {
+                    "search_key": search_key,
+                    "canonical_model": cached["canonical_model"],
+                    "lowest_price": lowest_p,
+                    "seller_count": int(cached.get("seller_count", 1)),
+                    "direct_url": cached["direct_url"],
+                    "source": cached.get("source", "akakce"),
+                    "cached": True,
+                    "is_cheaper_than_store": current_price > (lowest_p * 1.03),
+                    "is_store_lowest": current_price <= (lowest_p * 1.005),
+                    "diff_tl": diff,
+                    "diff_pct": pct,
+                }
+
+        # 2. Canlı sorgu (curl_cffi ile Chrome 124 taklidi)
+        search_url = f"https://www.akakce.com/arama/?q={quote_plus(search_query)}"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+        }
+
+        resp = requests.get(
+            search_url,
+            headers=headers,
+            impersonate="chrome124",
+            timeout=timeout
+        )
+
+        if resp.status_code != 200 or not resp.text:
+            logger.debug(f"[AkakceVerifier] Arama basarisiz (HTTP {resp.status_code}): {search_query}")
+            return None
+
+        # 3. HTML ayrıştırma ve model koruması
+        parsed = parse_akakce_search_html(resp.text, target_model=target_model)
+        if not parsed:
+            logger.debug(f"[AkakceVerifier] Eslesen Akakce urunu bulunamadi: {search_query} (Hedef: {target_model})")
+            return None
+
+        lowest_p = float(parsed["lowest_price"])
+        diff = current_price - lowest_p
+        pct = ((current_price - lowest_p) / lowest_p) * 100.0 if lowest_p > 0 else 0.0
+
+        # 4. Veritabanına kaydet (2 saat TTL)
+        if db is not None and hasattr(db, "save_market_benchmark"):
+            db.save_market_benchmark(
+                search_key=search_key,
+                canonical_model=parsed["canonical_model"],
+                lowest_price=lowest_p,
+                direct_url=parsed["direct_url"],
+                seller_count=parsed["seller_count"],
+                source="akakce"
+            )
+
+        return {
+            "search_key": search_key,
+            "canonical_model": parsed["canonical_model"],
+            "lowest_price": lowest_p,
+            "seller_count": parsed["seller_count"],
+            "direct_url": parsed["direct_url"],
+            "source": "akakce",
+            "cached": False,
+            "is_cheaper_than_store": current_price > (lowest_p * 1.03),
+            "is_store_lowest": current_price <= (lowest_p * 1.005),
+            "diff_tl": diff,
+            "diff_pct": pct,
+        }
+
+    except Exception as e:
+        logger.debug(f"[AkakceVerifier] Hata olustu ({title}): {e}")
+        return None

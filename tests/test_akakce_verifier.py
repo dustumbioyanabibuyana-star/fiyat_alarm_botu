@@ -61,3 +61,133 @@ def test_get_market_benchmark_expired_ttl(temp_db):
     bench_old = temp_db.get_market_benchmark("rtx 5080", max_age_hours=4)
     assert bench_old is not None
     assert bench_old["canonical_model"] == "RTX 5080"
+
+
+SAMPLE_AKAKCE_HTML = """
+<div id="APL">
+  <ul>
+    <li>
+      <a href="/islemci/en-ucuz-amd-ryzen-7-7800x3d-sekiz-cekirdek-4-2-ghz-fiyati,334009206.html" title="AMD Ryzen 7 7800X3D Sekiz Çekirdek 4.2 GHz İşlemci">
+        AMD Ryzen 7 7800X3D Sekiz Çekirdek 4.2 GHz İşlemci
+      </a>
+      <span class="pt_v8">15.582,00 TL+248 FİYAT</span>
+    </li>
+    <li>
+      <a href="/islemci/en-ucuz-amd-ryzen-7-9800x3d-sekiz-cekirdek-4-7-ghz-fiyati,812013733.html" title="AMD Ryzen 7 9800X3D Sekiz Çekirdek 4.7 GHz İşlemci">
+        AMD Ryzen 7 9800X3D Sekiz Çekirdek 4.7 GHz İşlemci
+      </a>
+      <span class="pt_v8">22.795,78 TL+123 FİYAT</span>
+    </li>
+  </ul>
+</div>
+"""
+
+
+def test_parse_akakce_search_html_model_guard():
+    """Verifies that 7800X3D is rejected when searching for 9800X3D."""
+    from akakce_verifier import parse_akakce_search_html
+
+    result = parse_akakce_search_html(SAMPLE_AKAKCE_HTML, target_model="9800X3D")
+    assert result is not None
+    assert "9800X3D" in result["canonical_model"]
+    assert pytest.approx(result["lowest_price"], 0.01) == 22795.78
+    assert result["seller_count"] == 123
+    assert result["direct_url"].startswith("https://www.akakce.com/islemci/")
+
+
+def test_parse_akakce_search_html_no_match():
+    """Verifies None is returned when target model is not present in results."""
+    from akakce_verifier import parse_akakce_search_html
+
+    result = parse_akakce_search_html(SAMPLE_AKAKCE_HTML, target_model="RTX 5090")
+    assert result is None
+
+
+def test_build_akakce_search_query():
+    """Verifies clean query, target model, and search key extraction."""
+    from akakce_verifier import build_akakce_search_query
+
+    title = "AMD Ryzen 7 9800X3D 4.7GHz 96MB AM5 Tray Fansız Kutusuz İşlemci"
+    query, model, search_key = build_akakce_search_query(title, category="İşlemci")
+    assert "9800X3D" in query.upper()
+    assert "Tray" not in query
+    assert "Kutusuz" not in query
+    assert "9800X3D" in model.upper()
+    assert "9800x3d" in search_key.lower()
+
+
+def test_verify_product_price_cache_hit(temp_db, monkeypatch):
+    """Verifies that a valid cached entry returns immediately without any network calls."""
+    from akakce_verifier import verify_product_price
+
+    temp_db.save_market_benchmark(
+        search_key="ryzen 7 9800x3d",
+        canonical_model="AMD Ryzen 7 9800X3D",
+        lowest_price=22795.78,
+        direct_url="https://www.akakce.com/islemci/9800x3d.html",
+        seller_count=120,
+    )
+
+    # Monkeypatch requests to fail if called
+    def mock_get(*args, **kwargs):
+        raise RuntimeError("Network should not be called on cache hit!")
+
+    import curl_cffi.requests
+    monkeypatch.setattr(curl_cffi.requests, "get", mock_get)
+
+    res = verify_product_price(
+        title="AMD Ryzen 7 9800X3D İşlemci",
+        category="İşlemci",
+        current_price=23500.0,
+        db=temp_db,
+    )
+    assert res is not None
+    assert pytest.approx(res["lowest_price"], 0.01) == 22795.78
+    assert res["direct_url"] == "https://www.akakce.com/islemci/9800x3d.html"
+
+
+def test_verify_product_price_network_mock(temp_db, monkeypatch):
+    """Verifies network fetching when cache misses, and subsequent DB persistence."""
+    from akakce_verifier import verify_product_price
+
+    class MockResponse:
+        status_code = 200
+        text = SAMPLE_AKAKCE_HTML
+
+    import curl_cffi.requests
+    monkeypatch.setattr(curl_cffi.requests, "get", lambda *args, **kwargs: MockResponse())
+
+    res = verify_product_price(
+        title="AMD Ryzen 7 9800X3D İşlemci",
+        category="İşlemci",
+        current_price=24000.0,
+        db=temp_db,
+    )
+    assert res is not None
+    assert pytest.approx(res["lowest_price"], 0.01) == 22795.78
+    assert res["seller_count"] == 123
+
+    # Check that it was saved into temp_db
+    cached = temp_db.get_market_benchmark("ryzen 7 9800x3d", max_age_hours=2)
+    assert cached is not None
+    assert pytest.approx(cached["lowest_price"], 0.01) == 22795.78
+
+
+def test_verify_product_price_fail_safe(temp_db, monkeypatch):
+    """Verifies that network errors/timeouts return None without raising exceptions."""
+    from akakce_verifier import verify_product_price
+
+    def mock_get_fail(*args, **kwargs):
+        raise TimeoutError("Connection to Akakçe timed out")
+
+    import curl_cffi.requests
+    monkeypatch.setattr(curl_cffi.requests, "get", mock_get_fail)
+
+    res = verify_product_price(
+        title="Bilinmeyen Ürün Test Model",
+        category="Donanım",
+        current_price=1000.0,
+        db=temp_db,
+    )
+    assert res is None, "Fail-safe must return None on exception"
+
