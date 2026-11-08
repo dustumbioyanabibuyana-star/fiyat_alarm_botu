@@ -44,3 +44,27 @@ def prevent_external_notifications_in_tests(monkeypatch):
 
     monkeypatch.setattr(requests.Session, "post", safe_post)
     monkeypatch.setattr(requests.Session, "get", safe_get)
+    try:
+        from curl_cffi import requests as c_requests
+        def safe_c_post(url, *args, **kwargs):
+            if isinstance(url, str) and ("api.telegram.org" in url or "discord.com/api/webhooks" in url):
+                mock_resp = MagicMock()
+                mock_resp.status_code = 200
+                mock_resp.json.return_value = {"ok": True, "result": {"message_id": 999999}}
+                mock_resp.text = '{"ok": true, "result": {"message_id": 999999}}'
+                return mock_resp
+            return c_requests.post(url, *args, **kwargs)
+
+        def safe_c_get(url, *args, **kwargs):
+            if isinstance(url, str) and ("api.telegram.org" in url or "discord.com/api/webhooks" in url):
+                mock_resp = MagicMock()
+                mock_resp.status_code = 200
+                mock_resp.json.return_value = {"ok": True, "result": []}
+                mock_resp.text = '{"ok": true, "result": []}'
+                return mock_resp
+            return c_requests.get(url, *args, **kwargs)
+
+        monkeypatch.setattr(c_requests, "post", safe_c_post)
+        monkeypatch.setattr(c_requests, "get", safe_c_get)
+    except ImportError:
+        pass
