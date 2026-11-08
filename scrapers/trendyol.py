@@ -166,10 +166,14 @@ class TrendyolScraper(BaseScraper):
             seen_urls.add(url)
 
             title_el = card.select_one(".prdct-desc-cntnr-name, .prdct-desc-cntnr-ttl, .product-title")
-            title = title_el.get_text(strip=True) if title_el else ""
+            title = title_el.get_text(separator=" ", strip=True) if title_el else ""
             brand_el = card.select_one(".prdct-desc-cntnr-ttl")
-            if brand_el and brand_el.get_text(strip=True) not in title:
-                title = f"{brand_el.get_text(strip=True)} {title}".strip()
+            brand_text = brand_el.get_text(strip=True) if brand_el else ""
+            if brand_text and brand_text.lower() not in title.lower():
+                title = f"{brand_text} {title}".strip()
+            elif brand_text and title.startswith(brand_text) and len(title) > len(brand_text) and title[len(brand_text)] != " ":
+                title = brand_text + " " + title[len(brand_text):]
+            title = re.sub(r'\s+', ' ', title).strip()
 
             if is_accessory_for_category(title, inferred_cat) or not is_valid_category_product(title, inferred_cat):
                 continue

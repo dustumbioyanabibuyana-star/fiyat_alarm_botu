@@ -479,12 +479,46 @@ def extract_brand(text: str) -> Optional[str]:
         "Corsair", "Kingston", "G.Skill", "Crucial", "TeamGroup", "Team", "Patriot",
         "TwinMOS", "Hiksemi", "Hikvision", "Kioxia", "Western Digital", "WD",
         "Seagate", "Lexar", "Silicon Power", "Goodram", "Adata", "XPG", "Netac",
-        "Logitech", "Razer", "SteelSeries", "HyperX", "Glorious", "Wooting", "Pulsar"
+        "Logitech", "Razer", "SteelSeries", "HyperX", "Glorious", "Wooting", "Pulsar",
+        "Spardox", "Twisted Minds", "GameBooster", "Rampage", "Gamepower", "Aryond",
+        "Npc", "Dragos", "Turbox", "Koorui", "Titan Army", "Zeus", "Dahua", "Iiyama",
+        "NZXT", "Thermaltake", "Cougar", "Lian Li", "DeepCool", "Antec", "FSP",
+        "Seasonic", "Zalman", "Cooler Master", "Arctic", "Thermalright", "Noctua"
     ]
     for b in primary_brands:
         pattern = r'\b' + re.escape(b.lower()) + r'\b'
         if re.search(pattern, t):
             return b
+
+    # 2.5 Yapışık Marka Tespiti (örn: SpardoxSG-49165 -> Spardox, MSICYBORG -> MSI, AsusTUF -> Asus)
+    raw_first = text.strip().split()[0] if text else ""
+    for b in primary_brands:
+        if len(b) >= 3:
+            pattern = r'^' + re.escape(b) + r'(?=[A-Z0-9_\-\."])'
+            if re.match(pattern, raw_first, re.IGNORECASE):
+                return b
+
+    # 3. Yapışık Marka / Model Ayrıştırma (örn: SpardoxSG-49165 -> Spardox)
+    first_tok = re.split(r'[\s/_-]+', text.strip())[0] if text else ""
+    m_glued = re.match(r'^([A-Za-z]{3,15})([A-Z]{2,}-?\w+)', first_tok)
+    if m_glued:
+        cand_b = m_glued.group(1).capitalize()
+        for b in primary_brands:
+            if cand_b.lower() == b.lower():
+                return b
+        return cand_b
+
+    # 4. Akıllı İlk Kelime Marka Çıkarımı (Türk e-ticaretinde ilk kelime %95 markadır)
+    if (
+        len(first_tok) >= 3
+        and first_tok.isalpha()
+        and first_tok.lower() not in {
+            "oem", "gaming", "oyuncu", "bilgisayar", "hazir", "hazır", "kasa", "sistem",
+            "ekran", "karti", "kartı", "islemci", "işlemci", "monitor", "monitör",
+            "kablo", "adaptor", "adaptör", "donanim", "fiyat", "indirim", "firsat", "yeni"
+        }
+    ):
+        return first_tok.capitalize()
 
     return None
 
@@ -539,5 +573,73 @@ def extract_laptop_model_or_mpn(title: str) -> Optional[str]:
     m_hp_omen = re.search(r'\b(\d{2}-[A-Za-z0-9]{6,8})\b', title, re.IGNORECASE)
     if m_hp_omen and (brand == "HP" or not brand):
         return f"HP {m_hp_omen.group(1).upper()}"
+
+    return None
+
+
+def extract_screen_inch(title: str) -> Optional[float]:
+    """
+    Monitör veya TV başlığından ekran boyutunu inç (inch) cinsinden çıkarır.
+    Örnek: '49"', '49 inç', '27 inch', '31.5"' -> 49.0, 27.0, 31.5
+    """
+    if not title:
+        return None
+    m = re.search(r'(\d{2}(?:\.\d)?)\s*(?:["\'\u201d]|(?:\b(?:inc|inç|ekran)\b))', title, re.IGNORECASE)
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def extract_monitor_model(title: str) -> Optional[str]:
+    """
+    Monitör başlığından üretici model kodunu çıkarır (örn: SG-49165CRQA, MD2729-K3, VG27AQ, 271QRX, G50SF).
+    Genel teknik özellikleri (1500R, 165Hz, 1ms, 2xhoparlör vb.) model kodu olarak algılamaz.
+    """
+    if not title:
+        return None
+
+    # Genel donanım / teknik özellikleri temizle
+    generic_spec_pattern = re.compile(
+        r'\b('
+        r'\d{3,4}R|'  # Kavis: 1000R, 1500R, 1800R
+        r'\d{2,3}\s*Hz|'  # Yenileme: 144Hz, 165Hz, 240Hz, 280Hz
+        r'\d+(?:\.\d+)?\s*ms|'  # Tepki süresi: 1ms, 0.5ms
+        r'\d+x\s*(?:hoparl\w*|\d+w)|'  # Hoparlör: 2xhoparlör, 2x2w
+        r'Full\s*HD|FHD|QHD|WQHD|DQHD|UHD|4K|2K|Dual\s*QHD|'  # Çözünürlük
+        r'IPS|VA|TN|OLED|QD-OLED|WLED|Mini\s*LED|'  # Panel
+        r'Curved|Kavisli|Pivot|FreeSync|G-Sync|HDR\d*|Type-C|HDMI|DP|Speaker|'  # Özellikler
+        r'Gaming|Oyuncu|Monit[oö]r[uü]?'  # Kategori terimleri
+        r')\b',
+        re.IGNORECASE
+    )
+
+    cleaned = generic_spec_pattern.sub(' ', title)
+    cleaned = re.sub(r'\b\d{2}(?:\.\d)?\s*(?:["\'\u201d]|inc|inç|ekran)\b', ' ', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'[,/\\()+]', ' ', cleaned)
+    tokens = [t.strip() for t in cleaned.split() if t.strip()]
+
+    skip_brands = {
+        "SPARDOX", "ASUS", "MSI", "SAMSUNG", "LG", "AOC", "ACER", "GIGABYTE", "DELL",
+        "HP", "BENQ", "VIEWSONIC", "PHILIPS", "NPC", "TUF", "ROG", "MAG", "ODYSSEY",
+        "EVNIA", "ZOWIE", "ULTRAGEAR", "ALIENWARE", "PREDATOR", "NITRO", "LEGION",
+        "TWISTED", "MINDS", "GAMEBOOSTER", "RAMPAGE", "GAMEPOWER", "DRAGOS", "TURBOX",
+        "KOORUI", "TITAN", "ARMY", "DAHUA", "IIYAMA"
+    }
+
+    brand = extract_brand(title)
+    for tok in tokens:
+        t_clean = tok.strip('-').upper()
+        if t_clean in skip_brands:
+            continue
+        # Eğer marka ile yapışık ise markayı baştan ayır (örn: SpardoxSG-49165CRQA -> SG-49165CRQA)
+        if brand and tok.lower().startswith(brand.lower()) and len(tok) > len(brand):
+            tok = tok[len(brand):].lstrip('-_ ')
+            t_clean = tok.strip('-').upper()
+        # Model kodları en az 4 karakter ve harf + rakam içermelidir (örn: SG-49165CRQA, MD2729-K3, VG27AQ)
+        if len(t_clean) >= 4 and any(c.isdigit() for c in t_clean) and any(c.isalpha() for c in t_clean):
+            return tok
 
     return None

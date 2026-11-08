@@ -33,6 +33,8 @@ from hardware_parser import (
     is_laptop,
     extract_brand,
     extract_laptop_model_or_mpn,
+    extract_screen_inch,
+    extract_monitor_model,
 )
 
 logger = logging.getLogger("akakce_verifier")
@@ -74,9 +76,11 @@ def extract_model_identifiers(query: str) -> List[str]:
     tokens = re.findall(r'\b[A-Za-z0-9\-_]{3,25}\b', query)
     codes = []
     unit_pattern = re.compile(
-        r'^\d+(?:hz|mhz|ms|mprt|gb|tb|inç|inc|cm|w|k|nit|cd|mm)$'
+        r'^\d+(?:hz|mhz|ms|mprt|gb|tb|inç|inc|cm|w|k|nit|cd|mm|r|ekran)$'
         r'|^\d+x\d+$'
-        r'|^cl\d+$',
+        r'|^\d+x(?:hoparl\w*|\d+w)$'
+        r'|^cl\d+$'
+        r'|^(?:CURVED|KAVISLI|PIVOT|DUAL|DQHD|HDR\d*|SPEAKER)$',
         re.IGNORECASE,
     )
     component_pattern = re.compile(
@@ -211,11 +215,22 @@ def parse_akakce_search_html(
         if not is_query_accessory and any(ap in item_title_lower for ap in _ACCESSORY_PATTERNS):
             continue
 
-        # 3. Marka Uyuşmazlığı Kalkanı (Lenovo ürünün Acer ile, Casper'ın Lenovo ile eşleşmesini engeller)
+        # 2b. Ekran Boyutu (İnç) Kalkanı (49 inç monitörün 27 inç monitörle eşleşmesini engeller)
+        source_inch = extract_screen_inch(query) or extract_screen_inch(target_model)
+        if source_inch:
+            cand_inch = extract_screen_inch(item_title)
+            if cand_inch and abs(source_inch - cand_inch) > 1.5:
+                continue
+
+        # 3. Marka Uyuşmazlığı Kalkanı (Spardox ürünün NPC ile, Lenovo'nun Acer ile eşleşmesini engeller)
         if source_brand:
             cand_brand = extract_brand(item_title)
             if cand_brand and cand_brand.lower() != source_brand.lower():
                 continue
+            cand_first = re.split(r'[\s/_-]+', item_title.strip())[0].lower() if item_title else ""
+            if cand_first and cand_first != source_brand.lower() and len(cand_first) >= 3:
+                if source_brand.lower() not in item_title_lower:
+                    continue
 
         href = link_tag.get("href", "")
         if not href or href.startswith("javascript:") or href == "#":
@@ -313,6 +328,10 @@ def build_akakce_search_query(
             target_model = str(spec_dict["gpu"]).strip()
         elif spec_dict.get("cpu"):
             target_model = str(spec_dict["cpu"]).strip()
+        elif "monit" in cat_lower or "ekran" in cat_lower:
+            mon_model = extract_monitor_model(title)
+            if mon_model:
+                target_model = mon_model
 
     clean_q = clean_search_query(title, category=category)
     clean_q = re.sub(r'\b(islemci|işlemci|ekran karti|ekran kartı)\b', ' ', clean_q, flags=re.IGNORECASE)

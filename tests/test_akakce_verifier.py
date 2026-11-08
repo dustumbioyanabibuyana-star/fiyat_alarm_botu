@@ -554,6 +554,54 @@ def test_extract_brand_and_laptop_mpn():
     assert extract_laptop_model_or_mpn("CASPER Excalibur G880.1362-DF60A-C ...") == "Casper G880"
 
 
+def test_parse_akakce_search_html_monitor_brand_and_inch_guard():
+    """Verifies that an NPC 27-inch monitor is strictly rejected when querying for Spardox 49-inch monitor."""
+    from akakce_verifier import parse_akakce_search_html
+
+    html_mismatched_monitor = """
+    <div id="APL">
+      <ul>
+        <li>
+          <a href="/monitor/npc-md2729.html" title="Npc MD2729-K3 27 İnç 280Hz 1ms Fullhd Wled Speaker 1500R Va Curved Oyuncu Monitörü">
+            Npc MD2729-K3 27 İnç 280Hz 1ms Fullhd Wled Speaker 1500R Va Curved Oyuncu Monitörü
+          </a>
+          <span class="pt_v9">7.950,00 TL+8 FİYAT</span>
+        </li>
+      </ul>
+    </div>
+    """
+    res = parse_akakce_search_html(
+        html_mismatched_monitor,
+        query="Spardox SG-49165CRQA 49",
+        target_model="SG-49165CRQA",
+        source_brand="Spardox",
+        source_price=33799.0
+    )
+    assert res is None, "NPC 27-inch monitor must be rejected when searching for Spardox 49-inch monitor"
 
 
+def test_extract_model_identifiers_excludes_curvature_and_speakers():
+    """Verifies that curvature radius (1500R) and speakers (2XHOPARLOR) are excluded from model codes."""
+    from akakce_verifier import extract_model_identifiers
 
+    codes = extract_model_identifiers("Spardox SG-49165CRQA 49 1ms 165Hz 1500R Curved 2xhoparlor Dual Qhd Gaming Monitor")
+    assert "SG-49165CRQA" in codes
+    assert "1500R" not in codes
+    assert "2XHOPARLOR" not in codes
+    assert "DUAL" not in codes
+
+
+def test_monitor_screen_inch_and_model_extraction():
+    """Verifies screen size (inch) and manufacturer model code extraction for gaming monitors."""
+    from hardware_parser import extract_brand, extract_screen_inch, extract_monitor_model
+
+    title = 'Spardox SG-49165CRQA 49" 1ms 165Hz 1500R Curved 2xhoparlör Dual Qhd Gaming Monitör'
+    assert extract_brand(title) == "Spardox"
+    assert extract_brand("SpardoxSG-49165CRQA 49") == "Spardox"
+    assert extract_screen_inch(title) == 49.0
+    assert extract_monitor_model(title) == "SG-49165CRQA"
+
+    npc_title = 'Npc MD2729-K3 27 İnç 280Hz 1ms Fullhd Wled Speaker 1500R Va Curved Oyuncu Monitörü'
+    assert extract_brand(npc_title) == "Npc"
+    assert extract_screen_inch(npc_title) == 27.0
+    assert extract_monitor_model(npc_title) == "MD2729-K3"
