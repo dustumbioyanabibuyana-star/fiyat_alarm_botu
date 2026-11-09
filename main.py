@@ -850,6 +850,14 @@ class PriceTrackerEngine:
         self.categories = config_data.get("categories") or []
         self.products = config_data.get("products") or []
 
+        # Category-level custom discount thresholds (e.g. Fiyat Hatasi %70 kurali)
+        self.category_min_discounts: Dict[str, float] = {}
+        for cat_item in self.categories:
+            if isinstance(cat_item, dict) and "min_discount_percent" in cat_item:
+                c_name = str(cat_item.get("category", "")).strip().lower()
+                if c_name:
+                    self.category_min_discounts[c_name] = float(cat_item["min_discount_percent"])
+
     def is_priority_product(self, title: str, url: str, category: str = "") -> bool:
         """
         Determines whether a product is a VIP priority target.
@@ -939,6 +947,25 @@ class PriceTrackerEngine:
                 if saving_tl >= 50.0 and discount_pct >= 0.5:
                     return (True, True)
                 return (False, True)
+
+        # Custom category-level minimum discount override (e.g. Fiyat Hatasi %70 kurali)
+        cat_lower = (category or "").strip().lower()
+        custom_min_pct = getattr(self, "category_min_discounts", {}).get(cat_lower)
+        if custom_min_pct is None and url:
+            url_clean = url.split("?")[0].rstrip("/")
+            for c_item in getattr(self, "categories", []):
+                if isinstance(c_item, dict) and "min_discount_percent" in c_item:
+                    c_url = str(c_item.get("url", "")).split("?")[0].rstrip("/")
+                    if c_url and c_url in url_clean:
+                        custom_min_pct = float(c_item["min_discount_percent"])
+                        break
+
+        if custom_min_pct is not None:
+            if discount_pct < custom_min_pct:
+                return (False, False)
+            if saving_tl >= 100.0:
+                return (True, False)
+            return (False, False)
 
         # 2. Glitch / Deep Discount (synchronized with notifier Tier 3)
         if (discount_pct >= 35.0 and saving_tl >= 1000.0) or (saving_tl >= 25000.0 and discount_pct >= 30.0):

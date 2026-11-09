@@ -232,6 +232,42 @@ categories:
   - url: "https://www.amazon.com.tr/s?k=anakart&i=computers"
     category: "Anakart"
 
+  # ===========================================================================
+  # AMAZON TÜRKİYE - FİYAT HATASI AVCISI (%70+ İndirimler & Glitch Takibi)
+  # Bu genişletilmiş kategorilerde sadece %70 ve üzeri devasa indirimler/fiyat
+  # hataları bildirilir; sıradan küçük fiyat dalgalanmaları sessizce kaydedilir.
+  # ===========================================================================
+  - url: "https://www.amazon.com.tr/s?k=oyuncu+kulakl%C4%B1%C4%9F%C4%B1"
+    category: "Oyuncu Kulaklığı"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=mekanik+klavye"
+    category: "Mekanik Klavye"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=oyuncu+mouse"
+    category: "Oyuncu Mouse"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=s%C4%B1v%C4%B1+so%C4%9Futma"
+    category: "Sıvı Soğutma"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=g%C3%BC%C3%A7+kayna%C4%9F%C4%B1"
+    category: "Güç Kaynağı"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=oyuncu+kasas%C4%B1"
+    category: "Bilgisayar Kasası"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=gaming+laptop"
+    category: "Gaming Laptop"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=ta%C5%9F%C4%B1nabilir+ssd"
+    category: "Taşınabilir SSD"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?i=computers&pct-off=70-"
+    category: "Amazon Fırsatları (Bilgisayar)"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?i=videogames&pct-off=70-"
+    category: "Amazon Fırsatları (Oyun & Konsol)"
+    min_discount_percent: 70.0
+
 
   # Vatan Bilgisayar - Televizyon
   - url: "https://www.vatanbilgisayar.com/televizyon/"
