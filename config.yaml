@@ -268,6 +268,42 @@ categories:
     category: "Amazon Fırsatları (Oyun & Konsol)"
     min_discount_percent: 70.0
 
+  # ===========================================================================
+  # AMAZON TÜRKİYE - TÜKETİCİ ELEKTRONİĞİ & EV ALETLERİ (%70+ FİYAT HATASI AVCISI)
+  # Bu kategorilerdeki ürünler yalnızca %70 ve üzeri devasa fiyat hatalarında
+  # veya tasfiye indirimlerinde Telegram'a bildirilir. Normal dalgalanmalar sessizdir.
+  # ===========================================================================
+  - url: "https://www.amazon.com.tr/s?k=televizyon"
+    category: "Televizyon"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=robot+s%C3%BCp%C3%BCrge"
+    category: "Robot Süpürge"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=dikey+s%C3%BCp%C3%BCrge"
+    category: "Dikey Süpürge"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=tam+otomatik+kahve+makinesi"
+    category: "Kahve Makinesi"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=airfryer"
+    category: "Airfryer"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=tablet"
+    category: "Tablet"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=ak%C4%B1ll%C4%B1+saat"
+    category: "Akıllı Saat"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?k=soundbar"
+    category: "Soundbar"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?i=kitchen&pct-off=70-"
+    category: "Amazon Fırsatları (Ev & Mutfak)"
+    min_discount_percent: 70.0
+  - url: "https://www.amazon.com.tr/s?i=electronics&pct-off=70-"
+    category: "Amazon Fırsatları (Elektronik)"
+    min_discount_percent: 70.0
+
 
   # Vatan Bilgisayar - Televizyon
   - url: "https://www.vatanbilgisayar.com/televizyon/"
