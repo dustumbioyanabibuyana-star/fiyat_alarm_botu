@@ -504,8 +504,14 @@ class AmazonScraper(BaseScraper):
                     except ValueError:
                         price = None
 
+            is_in_stock = True
             if price is None:
-                continue
+                # High-value hardware or bundles currently out-of-stock: preserve in DB with is_in_stock=False
+                if any(hw in t_lower for hw in ["rtx", "geforce", "radeon", "ryzen", "core i", "bundle", "5090", "5080", "5070", "7800x3d", "9800x3d"]):
+                    price = 0.0
+                    is_in_stock = False
+                else:
+                    continue
 
             # Basis price
             basis_el = card.select_one("span.a-text-price span.a-offscreen")
@@ -520,14 +526,15 @@ class AmazonScraper(BaseScraper):
             campaign_price = None
             campaign_name = None
 
-            if basis_price is not None and basis_price > price:
+            if basis_price is not None and price > 0 and basis_price > price:
                 normal_price = basis_price
                 campaign_price = price
                 campaign_name = "Amazon Fırsatı"
 
             # Stock check on listing card (e.g. Currently unavailable)
             card_text = card.get_text().lower()
-            is_in_stock = not ("şu anda mevcut değil" in card_text or "currently unavailable" in card_text)
+            if price == 0.0 or "şu anda mevcut değil" in card_text or "currently unavailable" in card_text:
+                is_in_stock = False
 
             products.append(
                 ParsedProduct(

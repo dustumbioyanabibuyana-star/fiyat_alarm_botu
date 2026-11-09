@@ -1478,7 +1478,8 @@ class PriceTrackerEngine:
                     continue
 
                 # Guard CPU sniping alerts (7800x3d, 9800x3d) strictly against prebuilt PCs, liquid coolers, and cases
-                if any(c in kw for c in ["7800x3d", "9800x3d"]) and not is_pure_cpu(parsed.title, kw):
+                # If 'bundle' is explicitly in kw (e.g. '7800x3d bundle'), allow motherboard+cpu bundles!
+                if any(c in kw for c in ["7800x3d", "9800x3d"]) and "bundle" not in kw and not is_pure_cpu(parsed.title, kw):
                     continue
 
                 # Hardware validation: If target alert is for a GPU or CPU, check actual parsed hardware spec
@@ -1489,15 +1490,19 @@ class PriceTrackerEngine:
                     "9070", "7900", "7800", "7700", "7600"
                 ]
                 if spec and spec.get("gpu") and any(g in kw for g in gpu_keywords):
-                    if kw not in spec["gpu"].lower():
+                    matched_gpu = [g for g in gpu_keywords if g in kw]
+                    if not any(g in str(spec["gpu"]).lower() for g in matched_gpu):
                         continue
 
                 cpu_keywords = ["7800x3d", "9800x3d", "9900x3d", "9950x3d", "14900k", "13900k", "285k", "265k"]
                 if spec and spec.get("cpu") and any(c in kw for c in cpu_keywords):
-                    if kw not in spec["cpu"].lower():
+                    matched_cpu = [c for c in cpu_keywords if c in kw]
+                    if not any(c in str(spec["cpu"]).lower() for c in matched_cpu):
                         continue
 
-                if kw and kw in title_lower:
+                # Multi-word keyword matching: all terms in kw must be in title
+                kw_terms = kw.split()
+                if kw_terms and all(term in title_lower for term in kw_terms):
                     target_key = (parsed.url, kw)
                     if target_key not in self._alerted_targets:
                         self._alerted_targets.add(target_key)
@@ -2835,7 +2840,7 @@ class PriceTrackerEngine:
         seen_urls = set()
         p_kws = [k.lower() for k in getattr(self, "priority_keywords", [])]
         t_kws = [t.get("keyword", "").lower() for t in getattr(self, "target_alerts", []) if t.get("keyword")]
-        all_vip_kws = set(p_kws + t_kws + ["9800x3d", "7800x3d", "rtx-5090", "rtx5090", "5080", "wooting", "tenz"])
+        all_vip_kws = set(p_kws + t_kws + ["9800x3d", "7800x3d", "rtx-5090", "rtx5090", "5080", "wooting", "tenz", "bundle", "b0gtmzsxn1"])
 
         for p in self.products:
             p_dict = p if isinstance(p, dict) else {"url": str(p)}

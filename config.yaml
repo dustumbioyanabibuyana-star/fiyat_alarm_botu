@@ -64,6 +64,22 @@ target_alerts:
     min_price: 0
     max_price: 22000
     label: "9800X3D Avı (Sadece İşlemci)"
+  - keyword: "5080 bundle"
+    min_price: 35000
+    max_price: 140000
+    label: "RTX 5080 Bundle Avı (Anakart + GPU)"
+  - keyword: "5090 bundle"
+    min_price: 80000
+    max_price: 260000
+    label: "RTX 5090 Bundle Avı (Anakart + GPU)"
+  - keyword: "7800x3d bundle"
+    min_price: 15000
+    max_price: 28000
+    label: "7800X3D Bundle Avı (Anakart + CPU)"
+  - keyword: "9800x3d bundle"
+    min_price: 20000
+    max_price: 38000
+    label: "9800X3D Bundle Avı (Anakart + CPU)"
 
 # Kategori / Sayfalama Linkleri
 categories:
@@ -163,23 +179,52 @@ categories:
   - url: "https://www.amazon.com.tr/s?k=oyuncu+monit%C3%B6r%C3%BC&page=3"
     category: "Oyuncu Monitörü"
 
-  # Amazon Türkiye - RTX 5000 Serisi Ekran Kartları (Otomatik Keşif)
-  - url: "https://www.amazon.com.tr/s?k=rtx+5090"
+  # Amazon Türkiye - Donanım Paketleri & Bundle Aramaları (Yeni Gelenler Sıralaması)
+  - url: "https://www.amazon.com.tr/s?k=asus+bundle&s=date-desc-rank"
+    category: "Bundle"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?k=rtx+bundle&s=date-desc-rank"
+    category: "Bundle"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?k=5080+bundle&s=date-desc-rank"
+    category: "Bundle"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?k=5090+bundle&s=date-desc-rank"
+    category: "Bundle"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?k=x870+bundle&s=date-desc-rank"
+    category: "Bundle"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?k=anakart+bundle&s=date-desc-rank"
+    category: "Bundle"
+    discovery: true
+
+  # Amazon Türkiye - RTX 5000 Serisi Ekran Kartları (Yeni Gelenler Sıralaması & Ani Stok Keşfi)
+  - url: "https://www.amazon.com.tr/s?k=rtx+5090&s=date-desc-rank"
     category: "Ekran Kartı"
     discovery: true
-  - url: "https://www.amazon.com.tr/s?k=rtx+5080"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5080&s=date-desc-rank"
     category: "Ekran Kartı"
     discovery: true
-  - url: "https://www.amazon.com.tr/s?k=rtx+5070+ti"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5070+ti&s=date-desc-rank"
     category: "Ekran Kartı"
     discovery: true
-  - url: "https://www.amazon.com.tr/s?k=rtx+5070"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5070&s=date-desc-rank"
     category: "Ekran Kartı"
     discovery: true
-  - url: "https://www.amazon.com.tr/s?k=rtx+5060+ti"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5060+ti&s=date-desc-rank"
     category: "Ekran Kartı"
     discovery: true
-  - url: "https://www.amazon.com.tr/s?k=rtx+5060"
+  - url: "https://www.amazon.com.tr/s?k=rtx+5060&s=date-desc-rank"
+    category: "Ekran Kartı"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?k=rtx5080&s=date-desc-rank"
+    category: "Ekran Kartı"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?k=rtx5090&s=date-desc-rank"
+    category: "Ekran Kartı"
+    discovery: true
+  - url: "https://www.amazon.com.tr/s?i=computers&rh=n%3A12601951031&s=date-desc-rank"
     category: "Ekran Kartı"
     discovery: true
 
@@ -838,6 +883,24 @@ products:
     category: "İşlemci"
   - url: "https://www.vatanbilgisayar.com/msi-geforce-rtx-5070-ti-shadow-3x-oc-16g-gddr7-256bit-dlss-4-ekran-karti.html"
     category: "Ekran Kartı"
+
+  # Amazon Türkiye - Donanım Paketleri & Özel VIP Takip (20s Fastlane & Anında Stok Uyarısı)
+  - url: "https://www.amazon.com.tr/dp/B0GTMZSXN1"
+    category: "Ekran Kartı" # ASUS ROG STRIX X870-A + ROG-ASTRAL-RTX5080-O16G Bundle
+    vip: true
+    notify_restock: true
+  - url: "https://www.amazon.com.tr/dp/B0GDQLWNL5"
+    category: "İşlemci" # ASUS B650M-AYW WIFI + Ryzen 7 7800X3D Bundle
+    vip: true
+    notify_restock: true
+  - url: "https://www.amazon.com.tr/dp/B0GDQW9K9M"
+    category: "İşlemci" # ASUS B650M-AYW WIFI + Ryzen 7 9700X Bundle
+    vip: true
+    notify_restock: true
+  - url: "https://www.amazon.com.tr/dp/B0DGQ9PL3G"
+    category: "Anakart" # ASUS ROG STRIX X870-A GAMING WIFI Anakart
+    vip: true
+    notify_restock: true
 
   # Amazon Türkiye (Özel Takip & Stok Uyarılı)
   - url: "https://www.amazon.com.tr/dp/B0CJML6LQZ"
