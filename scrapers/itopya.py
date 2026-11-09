@@ -11,7 +11,7 @@ from bs4 import BeautifulSoup
 import requests
 
 try:
-    from .base import BaseScraper, ParsedProduct
+    from .base import BaseScraper, ParsedProduct, is_generic_category_title
 except (ImportError, ValueError):
     try:
         from scrapers.base import BaseScraper, ParsedProduct
@@ -170,7 +170,7 @@ class ItopyaScraper(BaseScraper):
                 img_el = card.select_one("img[alt]")
                 if img_el and img_el.get("alt"):
                     title = img_el["alt"].strip()
-            if not title or any(k in title.lower() for k in ["gaming ürünler ve bilgisayar", "itopya: gaming", "bilgisayar bileşenlerinin yeni dünyası"]):
+            if not title or is_generic_category_title(title) or any(k in title.lower() for k in ["gaming ürünler ve bilgisayar", "itopya: gaming", "bilgisayar bileşenlerinin yeni dünyası"]):
                 continue
 
             # 3. Price & Stock extraction
@@ -241,7 +241,7 @@ class ItopyaScraper(BaseScraper):
         if not title_el:
             return None
         title = title_el.get_text(strip=True)
-        if not title or any(k in title.lower() for k in ["gaming ürünler ve bilgisayar", "itopya: gaming", "bilgisayar bileşenlerinin yeni dünyası"]):
+        if not title or is_generic_category_title(title) or any(k in title.lower() for k in ["gaming ürünler ve bilgisayar", "itopya: gaming", "bilgisayar bileşenlerinin yeni dünyası"]):
             return None
 
         price_el = soup.select_one(

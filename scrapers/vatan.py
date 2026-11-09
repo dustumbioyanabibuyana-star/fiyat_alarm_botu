@@ -15,7 +15,7 @@ from curl_cffi import requests as cffi_requests
 import requests
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_scraper_mocked
+    from .base import BaseScraper, ParsedProduct, is_generic_category_title, is_scraper_mocked
 except (ImportError, ValueError):
     try:
         from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked
@@ -349,12 +349,12 @@ class VatanScraper(BaseScraper):
         soup = BeautifulSoup(html, "html.parser")
 
         # Check for error / 404 pages
-        title_tag = soup.select_one("h1.product-list__product-name, h1, .product-detail-name")
+        title_tag = soup.select_one("h1.product-list__product-name, .product-detail-name, .product-detail h1")
         if not title_tag:
             return None
 
         title = title_tag.get_text(strip=True)
-        if not title or "404" in title or "Page Not Found" in title:
+        if not title or "404" in title or "Page Not Found" in title or is_generic_category_title(title):
             return None
 
         # Stock status

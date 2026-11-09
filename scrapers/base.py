@@ -370,6 +370,68 @@ def is_pure_cpu(title: str, target_keyword: str = "", category: str = "") -> boo
     return True
 
 
+
+
+def is_generic_category_title(title: str) -> bool:
+    """
+    Detects if a title is a generic category name, search heading, or catalog fallback
+    (e.g. 'RAM Bellek', 'Bilgisayar RAM', 'Ekran Kartı', 'Oyuncu Monitörü',
+    'RAM Bellek Fiyatları ve Modelleri', 'Aradığınız ürün bulunamadı')
+    rather than an actual individual product.
+    Prevents soft 404s and delisted redirect category pages from triggering phantom glitch alarms.
+    """
+    if not title:
+        return True
+
+    t_norm = normalize_tr(title).strip()
+
+    # 1. Error / Not found phrases
+    if any(m in t_norm for m in ["urun bulunamadi", "sayfa bulunamadi", "aradiginiz urun"]):
+        return True
+
+    # 2. Category list / catalogue suffixes or indicators
+    if "fiyatlari ve modelleri" in t_norm or "fiyatlari & modelleri" in t_norm:
+        return True
+
+    if any(t_norm.endswith(s) for s in [
+        "fiyatlari ve modelleri",
+        "fiyatlari & modelleri",
+        "fiyatlari",
+        "modelleri",
+        "cesitleri",
+    ]):
+        if any(k in t_norm for k in ["fiyat", "model", "cesit"]):
+            return True
+
+    # 3. Exact generic category titles (normalized)
+    generic_exact = {
+        "ram bellek", "bilgisayar ram", "ram", "bellek",
+        "ekran karti", "ekran kartlari",
+        "islemci", "islemciler", "cpu",
+        "monitor", "monitorler",
+        "oyuncu monitoru", "oyuncu monitorleri",
+        "anakart", "anakartlar",
+        "ssd", "kati hal surucusu", "solid state drive",
+        "oyuncu bilgisayari", "oyun bilgisayari",
+        "hazir sistem", "hazir sistemler",
+        "masaustu bilgisayar", "dizustu bilgisayar", "laptop", "notebook",
+        "apple notebook", "macbook",
+        "kulaklik", "oyuncu kulakligi",
+        "klavye", "oyuncu klavyesi", "mekanik klavye",
+        "mouse", "oyuncu mouse", "fare",
+        "sivi sogutma", "hava sogutma", "kasa fani",
+        "guc kaynagi", "psu",
+        "kasa", "bilgisayar kasasi", "oyuncu kasasi",
+        "bilgisayar bilesenleri", "bilgisayar parcalari",
+    }
+
+    t_clean = re.sub(r"^[\s\W_]+|[\s\W_]+$", "", t_norm)
+    if t_clean in generic_exact:
+        return True
+
+    return False
+
+
 @dataclass
 class ParsedProduct:
     """Represents a product parsed from a retail website."""

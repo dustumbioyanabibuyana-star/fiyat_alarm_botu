@@ -11,12 +11,12 @@ from curl_cffi import requests as cffi_requests
 import requests
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked
+    from .base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title, is_generic_category_title, is_generic_category_title
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked
+        from scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title, is_generic_category_title, is_generic_category_title
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title, is_generic_category_title, is_generic_category_title
 
 logger = logging.getLogger("fiyat_alarm_botu.hepsiburada")
 
@@ -410,12 +410,39 @@ class HepsiburadaScraper(BaseScraper):
         Parses a single Hepsiburada product detail page.
         Extracts verified canonical price, title, and stock availability.
         Uses embedded JSON state with DOM and schema.org fallbacks.
+        Guarded by Anti-Phantom redirect detection against category fallback soft 404s.
         """
         if not html:
             return None
 
-        # Method 1: Embedded JSON productState / initialState (Authoritative & accurate)
         soup = BeautifulSoup(html, "html.parser")
+
+        # Anti-Phantom Redirect / Category Fallback Shield
+        # 1. Canonical redirect check:
+        # If product URL was requested (-pm- or -p-), but canonical URL redirected to category (-c-), search (/ara), or home
+        canonical_tag = soup.select_one("link[rel='canonical']")
+        if canonical_tag and canonical_tag.get("href"):
+            canonical_href = canonical_tag.get("href").strip()
+            if ("-pm-" in url or "-p-" in url) and ("-pm-" not in canonical_href and "-p-" not in canonical_href):
+                logger.warning(
+                    f"[Hepsiburada Redirect Kalkanı] Ürün sayfası kategori/arama sayfasına yönlendirildi "
+                    f"(Canonical: {canonical_href}): {url}"
+                )
+                return None
+
+        # 2. Category page header / listing indicators
+        if soup.select_one("[data-test-id='header-h1'], [data-test-id='category-title'], [class*='productListContent']"):
+            if not soup.select_one("h1#product-name, h1[data-test-id='title'], [data-component-type='product-detail']"):
+                logger.warning(f"[Hepsiburada Kategori Kalkanı] Ürün URL'sinde kategori listesi tespit edildi: {url}")
+                return None
+
+        # 3. Not Found text markers
+        html_head = html[:25000].lower()
+        if any(marker in html_head for marker in ["aradığınız ürün bulunamadı", "ürün bulunamadı", "sayfa bulunamadı", "aradığınız sayfa bulunamadı"]):
+            logger.warning(f"[Hepsiburada Bulunamadı] Ürün yayından kaldırılmış: {url}")
+            return None
+
+        # Method 1: Embedded JSON productState / initialState (Authoritative & accurate)
         for script in soup.find_all("script"):
             text = script.string or ""
             if '"productState"' in text or '"product"' in text:
@@ -425,7 +452,7 @@ class HepsiburadaScraper(BaseScraper):
                     data = json.loads(raw_json)
                     prod = data.get("productState", {}).get("product", {}) or data.get("product", {})
                     title = prod.get("name")
-                    if not title:
+                    if not title or is_generic_category_title(title):
                         continue
 
                     # Prepend brand if not already in title
@@ -434,6 +461,9 @@ class HepsiburadaScraper(BaseScraper):
                         full_title = f"{brand} {title}".strip()
                     else:
                         full_title = title.strip()
+
+                    if is_generic_category_title(full_title):
+                        continue
 
                     is_stock = prod.get("isInStock", True)
                     stock_info = prod.get("stockInformation")
@@ -519,6 +549,8 @@ class HepsiburadaScraper(BaseScraper):
                 for item in items:
                     if item.get("@type") == "Product":
                         title = item.get("name")
+                        if not title or is_generic_category_title(title):
+                            continue
                         offers = item.get("offers", {})
                         if isinstance(offers, list) and offers:
                             offers = offers[0]
@@ -540,13 +572,15 @@ class HepsiburadaScraper(BaseScraper):
                 pass
 
         # Method 3: DOM fallback
-        title_tag = soup.select_one("h1#product-name, h1[data-test-id='title'], h1")
+        title_tag = soup.select_one("h1#product-name, h1[data-test-id='title'], [data-component-type='product-detail'] h1")
         if not title_tag:
             return None
         title = title_tag.get_text(strip=True)
+        if not title or is_generic_category_title(title):
+            return None
 
         price = None
-        price_el = soup.select_one("[data-test-id='default-price'], span[itemprop='price'], [class*='price-module_finalPrice']")
+        price_el = soup.select_one("[data-test-id='default-price'], span[itemprop='price']")
         if price_el:
             try:
                 price = self.clean_price(price_el.get_text(strip=True))

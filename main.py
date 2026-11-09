@@ -40,7 +40,7 @@ if __package__:
     from .telegram_bot import TelegramBotService
     from .discord_notifier import DiscordNotifier
     from .hardware_parser import extract_hardware_spec, detect_hardware_drift
-    from .scrapers.base import ParsedProduct, is_accessory_for_category, is_valid_category_product, is_pure_cpu, DomainCircuitBreaker, ProductDetailCache, ProductCacheEntry, ConcurrencyTracker, UnifiedConcurrencyLimiter, ConcurrencyPermit
+    from .scrapers.base import ParsedProduct, is_accessory_for_category, is_valid_category_product, is_pure_cpu, DomainCircuitBreaker, ProductDetailCache, ProductCacheEntry, ConcurrencyTracker, UnifiedConcurrencyLimiter, ConcurrencyPermit, is_generic_category_title
     from .scrapers.vatan import VatanScraper
     from .scrapers.teknosa import TeknosaScraper
     from .scrapers.mediamarkt import MediaMarktScraper
@@ -60,7 +60,7 @@ else:
     from telegram_bot import TelegramBotService
     from discord_notifier import DiscordNotifier
     from hardware_parser import extract_hardware_spec, detect_hardware_drift
-    from scrapers.base import ParsedProduct, is_accessory_for_category, is_valid_category_product, is_pure_cpu, DomainCircuitBreaker, ProductDetailCache, ProductCacheEntry, ConcurrencyTracker, UnifiedConcurrencyLimiter, ConcurrencyPermit
+    from scrapers.base import ParsedProduct, is_accessory_for_category, is_valid_category_product, is_pure_cpu, DomainCircuitBreaker, ProductDetailCache, ProductCacheEntry, ConcurrencyTracker, UnifiedConcurrencyLimiter, ConcurrencyPermit, is_generic_category_title
     from scrapers.vatan import VatanScraper
     from scrapers.teknosa import TeknosaScraper
     from scrapers.mediamarkt import MediaMarktScraper
@@ -913,6 +913,11 @@ class PriceTrackerEngine:
         if category and (not is_valid_category_product(title, category) or is_accessory_for_category(title, category)):
             return (False, False)
 
+        # Anti-Phantom Defense: Never qualify generic category titles or fallback names as discounts
+        if is_generic_category_title(title):
+            logger.warning(f"[Anti-Phantom] Generic kategori başlığı tespit edildi, bildirim engellendi: '{title}' -> {url}")
+            return (False, False)
+
         saving_tl = old_price - new_price
         discount_pct = (saving_tl / old_price * 100.0)
 
@@ -1188,6 +1193,29 @@ class PriceTrackerEngine:
             logger.debug(f"[Aksesuar Filtrelendi] '{parsed.title}' ({prod_category or 'Genel'}) kategorisine uymadığı için atlandı.")
             return
 
+        # Anti-Phantom Title Mutation Shield:
+        # Detect and reject generic category names (e.g. 'RAM Bellek') from soft 404s/redirects
+        if is_generic_category_title(parsed.title):
+            logger.warning(
+                f"[Anti-Phantom Kalkanı] Generic kategori başlığı tespit edildi ('{parsed.title}'), "
+                f"sayfa yönlendirilmiş veya ürün yayından kaldırılmış: {parsed.url}"
+            )
+            if old_prod is not None:
+                self.db.upsert_product(
+                    url=parsed.url,
+                    title=old_prod.get("title") or parsed.title,
+                    store=store_name,
+                    normal_price=float(old_prod.get("normal_price") or parsed.normal_price),
+                    campaign_price=old_prod.get("campaign_price"),
+                    campaign_name=old_prod.get("campaign_name"),
+                    is_in_stock=False,
+                    category=prod_category,
+                    seller=old_prod.get("seller"),
+                )
+            self.db.update_last_checked(parsed.url)
+            stats["scanned_products"] += 1
+            return
+
         # Strict single-flight cycle deduplication
         if parsed.url in self._cycle_seen_prices:
             return
@@ -1327,13 +1355,28 @@ class PriceTrackerEngine:
                     self.circuit_breaker.release_probe(parsed.url)
                     probe_resolved = True
 
-            if not verified_prod:
-                logger.debug(
+            if not verified_prod or is_generic_category_title(verified_prod.title):
+                logger.warning(
                     f"[DOGRULANAMADI / BILDIRIM IPTAL EDILDI] {parsed.title}: "
-                    f"Canli urun detay sayfasi dogrulanamadi. Hatali alarmi onlemek icin bildirim iptal edildi."
+                    f"Canli urun detay sayfasi dogrulanamadi veya generic kategoriye donusmus ('{getattr(verified_prod, 'title', None)}'). "
+                    f"Hatali alarmi onlemek icin bildirim iptal edildi."
                 )
                 if hasattr(self, "_stale_card_cache"):
                     self._stale_card_cache[parsed.url] = parsed.effective_price
+                if old_prod is not None:
+                    # Mark delisted / redirected product as out of stock in DB
+                    self.db.upsert_product(
+                        url=parsed.url,
+                        title=old_prod.get("title") or parsed.title,
+                        store=store_name,
+                        normal_price=float(old_prod.get("normal_price") or parsed.normal_price),
+                        campaign_price=old_prod.get("campaign_price"),
+                        campaign_name=old_prod.get("campaign_name"),
+                        is_in_stock=False,
+                        category=prod_category,
+                        seller=old_prod.get("seller"),
+                        hardware_spec=spec,
+                    )
                 self.db.update_last_checked(parsed.url)
                 stats["scanned_products"] += 1
                 return

@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
+    from .base import BaseScraper, ParsedProduct, is_generic_category_title, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
 except (ImportError, ValueError):
     from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
 
@@ -208,7 +208,7 @@ class TrendyolScraper(BaseScraper):
         soup = BeautifulSoup(html, "html.parser")
 
         # 1. Product Title
-        title_elem = soup.select_one("h1.pr-new-br, h1[data-drroot='title'], h1")
+        title_elem = soup.select_one("h1.pr-new-br, h1[data-drroot='title'], .product-detail h1")
         title = title_elem.get_text(strip=True) if title_elem else ""
         if not title:
             # Fallback to meta title or og:title
@@ -218,7 +218,7 @@ class TrendyolScraper(BaseScraper):
             elif soup.title:
                 title = soup.title.get_text(strip=True).split("|")[0].strip()
 
-        if not title:
+        if not title or is_generic_category_title(title):
             return None
 
         # 2. Price Extraction
