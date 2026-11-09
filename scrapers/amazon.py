@@ -144,7 +144,7 @@ class AmazonScraper(BaseScraper):
                 resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
 
                 # Check for Amazon anti-bot response
-                if resp.status_code == 503 or "validateCaptcha" in resp.text:
+                if resp.status_code == 503 or "validateCaptcha" in resp.text or "bm-verify" in resp.text:
                     try:
                         self.cffi_session.cookies.clear()
                     except Exception:
@@ -179,7 +179,7 @@ class AmazonScraper(BaseScraper):
                 req_headers = self.get_headers(headers, url=url)
                 resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
 
-                if resp.status_code == 503 or "validateCaptcha" in resp.text:
+                if resp.status_code == 503 or "validateCaptcha" in resp.text or "bm-verify" in resp.text:
                     try:
                         session.cookies.clear()
                     except Exception:
