@@ -182,59 +182,56 @@ categories:
   # Amazon Türkiye - Donanım Paketleri & Bundle Aramaları (Yeni Gelenler Sıralaması)
   - url: "https://www.amazon.com.tr/s?k=asus+bundle&s=date-desc-rank"
     category: "Bundle"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+bundle&s=date-desc-rank"
     category: "Bundle"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=5080+bundle&s=date-desc-rank"
     category: "Bundle"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=5090+bundle&s=date-desc-rank"
     category: "Bundle"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=x870+bundle&s=date-desc-rank"
     category: "Bundle"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=anakart+bundle&s=date-desc-rank"
     category: "Bundle"
-    discovery: true
 
   # Amazon Türkiye - RTX 5000 Serisi Ekran Kartları (Yeni Gelenler Sıralaması & Ani Stok Keşfi)
   - url: "https://www.amazon.com.tr/s?k=rtx+5090&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5080&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5070+ti&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5070&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5060+ti&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx+5060&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx5080&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=rtx5090&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?i=computers&rh=n%3A12601951031&s=date-desc-rank"
     category: "Ekran Kartı"
-    discovery: true
 
   # Amazon Türkiye - DDR5 RAM Bellekler (Otomatik Keşif)
   - url: "https://www.amazon.com.tr/s?k=ddr5+ram"
     category: "RAM Bellek"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=ddr5+ram&page=2"
     category: "RAM Bellek"
-    discovery: true
+  # Amazon Türkiye - İşlemciler (Ryzen & Intel Geniş Kapsam)
+  - url: "https://www.amazon.com.tr/s?k=amd+ryzen+i%C5%9Flemci"
+    category: "İşlemci"
+  - url: "https://www.amazon.com.tr/s?k=intel+i%C5%9Flemci"
+    category: "İşlemci"
+
+  # Amazon Türkiye - NVMe M.2 SSD
+  - url: "https://www.amazon.com.tr/s?k=nvme+m2+ssd"
+    category: "SSD"
+
+  # Amazon Türkiye - Anakartlar
+  - url: "https://www.amazon.com.tr/s?k=anakart&i=computers"
+    category: "Anakart"
+
 
   # Vatan Bilgisayar - Televizyon
   - url: "https://www.vatanbilgisayar.com/televizyon/"
@@ -447,10 +444,8 @@ categories:
   # Amazon Türkiye - Ryzen 7 7800X3D & 9800X3D Arama
   - url: "https://www.amazon.com.tr/s?k=ryzen+7+7800x3d"
     category: "İşlemci"
-    discovery: true
   - url: "https://www.amazon.com.tr/s?k=ryzen+7+9800x3d"
     category: "İşlemci"
-    discovery: true
 
   # İncehesap - İşlemciler
   - url: "https://www.incehesap.com/islemci-fiyatlari/"
