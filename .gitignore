@@ -11,6 +11,7 @@ durum.txt
 *.db
 *.db-shm
 *.db-wal
+*.corrupted_*
 price_tracker.db
 config.yaml
 .venv/

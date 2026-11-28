@@ -18,12 +18,12 @@ from curl_cffi import requests as cffi_requests
 import requests
 
 try:
-    from .base import BaseScraper, ParsedProduct
+    from .base import BaseScraper, ParsedProduct, is_generic_category_title
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct
+        from scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title
 
 logger = logging.getLogger("fiyat_alarm_botu.scrapers.incehesap")
 
@@ -78,7 +78,7 @@ class IncehesapScraper(BaseScraper):
         last_err = None
         for attempt in range(1, 3):
             try:
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12)
                 if resp.status_code == 403 or "challenge-running" in resp.text:
                     next_profile = profiles[attempt % len(profiles)]
                     self.cffi_session = cffi_requests.Session(impersonate=next_profile)
@@ -239,24 +239,46 @@ class IncehesapScraper(BaseScraper):
         soup = BeautifulSoup(html, "html.parser")
 
         # Extract title
-        title_elem = soup.find("h1")
-        if not title_elem and soup.title:
-            title_elem = soup.title
+        title_elem = soup.select_one("h1.product-name, h1.product-title, h1")
         if not title_elem:
             return None
-        title = title_elem.text.strip()
+        title = title_elem.get_text(strip=True)
+        if not title or is_generic_category_title(title):
+            return None
 
-        # Extract price
+        # Check not-found indicators
+        html_lower = html[:20000].lower()
+        if any(m in html_lower for m in ["aradığınız ürün bulunamadı", "sayfa bulunamadı"]):
+            return None
+
+        # Extract price (prefer primary product price elements before scoped fallback)
         price = None
-        price_elems = soup.find_all(class_=lambda c: c and "price" in c.lower())
-        for elem in price_elems:
-            try:
-                p = self.clean_price(elem.text)
-                if p > 0:
-                    price = p
-                    break
-            except Exception:
-                continue
+        primary_selectors = [
+            ".product-detail .price", ".product-info .price", ".current-price",
+            "[itemprop='price']", ".price-new", ".urun-fiyat",
+        ]
+        for sel in primary_selectors:
+            elem = soup.select_one(sel)
+            if elem:
+                try:
+                    p = self.clean_price(elem.get_text())
+                    if p > 0:
+                        price = p
+                        break
+                except Exception:
+                    continue
+
+        if price is None:
+            container = soup.select_one(".product-detail, .product-info, #product-detail") or soup
+            price_elems = container.find_all(class_=lambda c: c and "price" in str(c).lower())
+            for elem in price_elems:
+                try:
+                    p = self.clean_price(elem.get_text())
+                    if p > 0:
+                        price = p
+                        break
+                except Exception:
+                    continue
 
         if price is None or price <= 0:
             return None

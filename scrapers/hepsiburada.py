@@ -11,12 +11,12 @@ from curl_cffi import requests as cffi_requests
 import requests
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title, is_generic_category_title, is_generic_category_title
+    from .base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title, is_generic_category_title, is_generic_category_title
+        from scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title, is_generic_category_title, is_generic_category_title
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_accessory_for_category, is_scraper_mocked, is_generic_category_title
 
 logger = logging.getLogger("fiyat_alarm_botu.hepsiburada")
 
@@ -110,7 +110,7 @@ class HepsiburadaScraper(BaseScraper):
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12)
 
                 if resp.status_code in [403, 503] or "validateCaptcha" in resp.text:
                     self._rotate_profile()
@@ -141,7 +141,7 @@ class HepsiburadaScraper(BaseScraper):
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers)
-                resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
+                resp = await session.get(url, headers=req_headers, timeout=12)
 
                 if resp.status_code in [403, 503] or "validateCaptcha" in resp.text:
                     if attempt < max_attempts - 1:
@@ -447,8 +447,35 @@ class HepsiburadaScraper(BaseScraper):
             text = script.string or ""
             if '"productState"' in text or '"product"' in text:
                 try:
-                    m = re.search(r'(\{.*"productState".*\})', text, re.DOTALL)
-                    raw_json = m.group(1) if m else text.strip()
+                    raw_json = text.strip()
+                    if not raw_json.startswith("{"):
+                        key_idx = text.find('"productState"')
+                        if key_idx == -1:
+                            key_idx = text.find('"product"')
+                        start_brace = text.rfind("{", 0, key_idx) if key_idx != -1 else -1
+                        if start_brace != -1:
+                            depth = 0
+                            in_str = False
+                            esc = False
+                            end_brace = -1
+                            for pos in range(start_brace, len(text)):
+                                ch = text[pos]
+                                if esc:
+                                    esc = False
+                                elif ch == "\\" and in_str:
+                                    esc = True
+                                elif ch == '"':
+                                    in_str = not in_str
+                                elif not in_str:
+                                    if ch == "{":
+                                        depth += 1
+                                    elif ch == "}":
+                                        depth -= 1
+                                        if depth == 0:
+                                            end_brace = pos + 1
+                                            break
+                            if end_brace != -1:
+                                raw_json = text[start_brace:end_brace]
                     data = json.loads(raw_json)
                     prod = data.get("productState", {}).get("product", {}) or data.get("product", {})
                     title = prod.get("name")

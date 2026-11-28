@@ -13,12 +13,12 @@ from bs4 import BeautifulSoup, Tag
 from curl_cffi import requests as cffi_requests
 
 try:
-    from .base import BaseScraper, ParsedProduct
+    from .base import BaseScraper, ParsedProduct, is_generic_category_title
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct
+        from scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title
 
 
 class TeknosaScraper(BaseScraper):
@@ -28,7 +28,7 @@ class TeknosaScraper(BaseScraper):
     PROFILES = ["chrome131", "safari17_0", "chrome124"]
 
     def __init__(self, session=None) -> None:
-        super().__init__()
+        super().__init__(session=session)
         self._local = threading.local()
 
     @property
@@ -243,7 +243,7 @@ class TeknosaScraper(BaseScraper):
                         except ValueError:
                             pass
 
-            if not title and normal_price == 0.0:
+            if not title or is_generic_category_title(title) or normal_price <= 0:
                 continue
 
             products.append(
@@ -270,7 +270,7 @@ class TeknosaScraper(BaseScraper):
             return None
 
         title = title_elem.get_text(strip=True)
-        if not title or "404" in title:
+        if not title or "404 Not Found" in title or "Sayfa Bulunamadı" in title or title.strip() == "404" or is_generic_category_title(title):
             return None
 
         # Prices
@@ -307,10 +307,15 @@ class TeknosaScraper(BaseScraper):
         # Stock status
         is_in_stock = True
         btn_add = soup.select_one("#addToCartButton, .btn-add-to-cart")
-        if not btn_add:
+        if btn_add and (btn_add.has_attr("disabled") or "disabled" in btn_add.get("class", [])):
+            is_in_stock = False
+        elif not btn_add:
             full_text = soup.get_text().upper()
             if "TÜKENDİ" in full_text or "STOKTA YOK" in full_text:
                 is_in_stock = False
+
+        if normal_price <= 0:
+            return None
 
         return ParsedProduct(
             url=url,

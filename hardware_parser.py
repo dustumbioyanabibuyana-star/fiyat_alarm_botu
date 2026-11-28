@@ -109,9 +109,19 @@ def _extract_cpu(text: str) -> Optional[str]:
         model = desktop_intel.group(2).upper()
         return f"Core i{tier} {model}"
 
-    # 4. AMD Ryzen (örn: Ryzen 9 9950X, Ryzen 7 7800X3D, R7 7800X3D, R5 7500F)
+    # 4. AMD Ryzen (örn: Ryzen 9 9950X, Ryzen 7 7800X3D, R7 7800X3D, Ryzen 7 8845HS, Ryzen AI 9 HX 370)
+    ryzen_ai_match = re.search(
+        r'\b(?:AMD\s+)?Ryzen\s+AI\s+([3579])\s+(?:Max\+?\s+|HX\s+|HS\s+)?(\d{3}(?:HX|HS)?)\b',
+        text,
+        re.IGNORECASE,
+    )
+    if ryzen_ai_match:
+        tier = ryzen_ai_match.group(1)
+        model = ryzen_ai_match.group(2).upper()
+        return f"Ryzen AI {tier} {model}"
+
     ryzen_match = re.search(
-        r'\b(?:AMD\s+)?(?:Ryzen\s*|R)([3579])[\s-]+(\d{4}(?:X3D|XT|X|GT|G|F|AF)?)\b',
+        r'\b(?:AMD\s+)?(?:Ryzen\s*|R)([3579])[\s-]+(\d{4}(?:HX3D|X3D|XT|HX|HS|X|GT|G|H|U|F|AF)?)\b',
         text,
         re.IGNORECASE,
     )

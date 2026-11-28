@@ -8,12 +8,12 @@ from bs4 import BeautifulSoup
 from curl_cffi import requests as cffi_requests
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer
+    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer, is_generic_category_title
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer
+        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer, is_generic_category_title
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, get_dynamic_referer, is_generic_category_title
 
 
 class AmazonBotProtectionError(ConnectionError):
@@ -141,7 +141,7 @@ class AmazonScraper(BaseScraper):
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers, url=url)
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12)
 
                 # Check for Amazon anti-bot response
                 if resp.status_code == 503 or "validateCaptcha" in resp.text or "bm-verify" in resp.text:
@@ -177,7 +177,7 @@ class AmazonScraper(BaseScraper):
         for attempt in range(max_attempts):
             try:
                 req_headers = self.get_headers(headers, url=url)
-                resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
+                resp = await session.get(url, headers=req_headers, timeout=12)
 
                 if resp.status_code == 503 or "validateCaptcha" in resp.text or "bm-verify" in resp.text:
                     try:
@@ -273,7 +273,7 @@ class AmazonScraper(BaseScraper):
         else:
             return None
 
-        if not title:
+        if not title or is_generic_category_title(title):
             return None
 
         # 2. Stock Availability

@@ -22,12 +22,12 @@ except ImportError:
     HAS_CURL_CFFI = False
 
 try:
-    from .base import BaseScraper, ParsedProduct
+    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct
+        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
 
 logger = logging.getLogger("fiyat_alarm_botu.scrapers.sinerji")
 
@@ -65,7 +65,7 @@ class SinerjiScraper(BaseScraper):
             **(headers or {}),
         }
 
-        if hasattr(requests.Session.get, "mock"):
+        if is_scraper_mocked(self):
             resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15)
             resp.raise_for_status()
             return resp.text
@@ -75,7 +75,7 @@ class SinerjiScraper(BaseScraper):
             last_err = None
             for attempt in range(1, 3):
                 try:
-                    resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
+                    resp = self.cffi_session.get(url, headers=req_headers, timeout=12)
                     if resp.status_code == 403 or "challenge-running" in resp.text:
                         next_profile = profiles[attempt % len(profiles)]
                         self.cffi_session = cffi_requests.Session(impersonate=next_profile)
@@ -170,11 +170,11 @@ class SinerjiScraper(BaseScraper):
                 if (
                     "out-of-stock" in card_classes
                     or "no-stock" in card_classes
+                    or card.select_one(".out-of-stock, .badge-out, .no-stock, .stok-yok")
                     or "tükendi" in card_text
                     or "stokta yok" in card_text
                 ):
-                    if card.select_one(".out-of-stock, .badge-out, .no-stock, .stok-yok"):
-                        is_in_stock = False
+                    is_in_stock = False
 
                 # Prices
                 old_elem = card.select_one(".old-price, .oldPrice, .strike, .strikethrough, del")
@@ -185,8 +185,13 @@ class SinerjiScraper(BaseScraper):
 
                 if old_elem and curr_elem:
                     try:
-                        normal_price = self.clean_price(old_elem.get_text())
-                        campaign_price = self.clean_price(curr_elem.get_text())
+                        n_p = self.clean_price(old_elem.get_text())
+                        c_p = self.clean_price(curr_elem.get_text())
+                        if c_p > 0 and n_p > c_p:
+                            normal_price = n_p
+                            campaign_price = c_p
+                        elif c_p > 0:
+                            normal_price = c_p
                     except Exception:
                         pass
                 elif curr_elem:
@@ -221,6 +226,8 @@ class SinerjiScraper(BaseScraper):
         if not title_elem:
             return None
         title = title_elem.get_text(strip=True)
+        if not title or is_generic_category_title(title):
+            return None
 
         # Stock check
         is_in_stock = True
@@ -238,8 +245,13 @@ class SinerjiScraper(BaseScraper):
 
         if old_elem and curr_elem:
             try:
-                normal_price = self.clean_price(old_elem.get_text())
-                campaign_price = self.clean_price(curr_elem.get_text())
+                n_p = self.clean_price(old_elem.get_text())
+                c_p = self.clean_price(curr_elem.get_text())
+                if c_p > 0 and n_p > c_p:
+                    normal_price = n_p
+                    campaign_price = c_p
+                elif c_p > 0:
+                    normal_price = c_p
             except Exception:
                 pass
         elif curr_elem:

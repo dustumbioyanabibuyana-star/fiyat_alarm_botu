@@ -1783,6 +1783,12 @@ class ConcurrencyTracker:
             bucket["queued_tasks"] += 1
             self._global_stats["total_queued"] += 1
 
+    def task_aborted(self, domain: str) -> None:
+        """Balances queued_tasks when a queued task exits early before request_started (e.g. STATE_OPEN)."""
+        with self._lock:
+            bucket = self._get_domain_bucket(domain)
+            bucket["queued_tasks"] = max(0, bucket["queued_tasks"] - 1)
+
     def request_started(self, domain: str, sem_wait_ms: float) -> None:
         """Records semaphore acquisition and transition to active HTTP request."""
         with self._lock:

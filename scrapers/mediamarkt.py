@@ -11,15 +11,21 @@ import time
 from typing import List, Optional
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup, Tag
-from curl_cffi import requests as cffi_requests
 
 try:
-    from .base import BaseScraper, ParsedProduct
+    from curl_cffi import requests as cffi_requests
+    HAS_CURL_CFFI = True
+except ImportError:
+    cffi_requests = None
+    HAS_CURL_CFFI = False
+
+try:
+    from .base import BaseScraper, ParsedProduct, is_generic_category_title
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct
+        from scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title
 
 
 class MediaMarktScraper(BaseScraper):
@@ -41,11 +47,13 @@ class MediaMarktScraper(BaseScraper):
         }
 
     def __init__(self, session=None) -> None:
-        super().__init__()
+        super().__init__(session=session)
         self._local = threading.local()
 
     @property
     def cffi_session(self):
+        if not HAS_CURL_CFFI or cffi_requests is None:
+            return self.session
         if not hasattr(self._local, "session") or self._local.session is None:
             self._local.session = cffi_requests.Session(impersonate="chrome120")
         return self._local.session
@@ -160,6 +168,8 @@ class MediaMarktScraper(BaseScraper):
             if not title_elem:
                 title_elem = card.find("h3") or card.find("h2")
             title = title_elem.get_text(strip=True) if title_elem else ""
+            if not title or is_generic_category_title(title):
+                continue
 
             # 2. URL
             link_elem = card.find("a", attrs={"data-test": "mms-router-link-product-list-item-link"})
@@ -241,7 +251,7 @@ class MediaMarktScraper(BaseScraper):
             return None
 
         title = title_elem.get_text(strip=True)
-        if not title or "404" in title:
+        if not title or "404 Not Found" in title or "Sayfa Bulunamadı" in title or title.strip() == "404" or is_generic_category_title(title):
             return None
 
         normal_price = 0.0
@@ -279,7 +289,7 @@ class MediaMarktScraper(BaseScraper):
 
         is_in_stock = True
         btn_add = soup.find(attrs={"data-test": "cofr-add-to-basket-button"}) or soup.find(attrs={"data-sctrack": "add-to-basket-btn"})
-        if not btn_add or "disabled" in btn_add.get("class", []):
+        if not btn_add or btn_add.has_attr("disabled") or "disabled" in btn_add.get("class", []):
             is_in_stock = False
 
         return ParsedProduct(

@@ -78,9 +78,17 @@ class TelegramBotService:
         self.db = db
         self.engine = engine
         self.polling_session = requests.Session()
-        self._target_alerts: List[Dict[str, Any]] = []
-        if self.engine and hasattr(self.engine, "target_alerts"):
-            self._target_alerts = self.engine.target_alerts
+        self._fallback_target_alerts: List[Dict[str, Any]] = []
+
+    @property
+    def _target_alerts(self) -> List[Dict[str, Any]]:
+        if self.engine is not None and hasattr(self.engine, "target_alerts"):
+            return self.engine.target_alerts
+        return self._fallback_target_alerts
+
+    @_target_alerts.setter
+    def _target_alerts(self, value: List[Dict[str, Any]]) -> None:
+        self._fallback_target_alerts = value
 
     def is_authorized(self, chat_id: Union[int, str]) -> bool:
         """Verifies if incoming chat_id matches the authorized owner chat_id configured in settings."""
@@ -280,13 +288,9 @@ class TelegramBotService:
             return "⚠️ <b>Hatalı Kullanım:</b> Lütfen ürünün ID numarasını girin.\nÖrnek: <code>/grafik 12</code> (/ara ile ürün ID'sini bulabilirsiniz)."
 
         product_id = int(args[0])
-        with self.db._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
-            row = cursor.fetchone()
-            if not row:
-                return f"❌ ID: <code>{product_id}</code> olan ürün bulunamadı."
-            product = dict(row)
+        product = self.db.get_product_by_id(product_id)
+        if not product:
+            return f"❌ ID: <code>{product_id}</code> olan ürün bulunamadı."
 
         history = self.db.get_product_history(product_id)
         try:
@@ -318,13 +322,9 @@ class TelegramBotService:
             return "⚠️ <b>Hatalı Kullanım:</b> Lütfen ürünün ID numarasını girin.\nÖrnek: <code>/analiz 12</code>"
 
         product_id = int(args[0])
-        with self.db._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
-            row = cursor.fetchone()
-            if not row:
-                return f"❌ ID: <code>{product_id}</code> olan ürün bulunamadı."
-            product = dict(row)
+        product = self.db.get_product_by_id(product_id)
+        if not product:
+            return f"❌ ID: <code>{product_id}</code> olan ürün bulunamadı."
 
         cur_price = float(product.get("current_price") or 0.0)
         norm_price = float(product.get("normal_price") or cur_price)
@@ -358,10 +358,11 @@ class TelegramBotService:
 
         raw_url = args[0].strip()
         parsed = urlparse(raw_url)
-        if not parsed.scheme or not parsed.netloc:
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return "❌ Geçersiz URL formatı. Lütfen tam linki (https://...) girin."
 
-        matched_domain = any(d in parsed.netloc.lower() for d in self.SUPPORTED_DOMAINS)
+        host = (parsed.hostname or "").lower()
+        matched_domain = any(host == d or host.endswith("." + d) for d in self.SUPPORTED_DOMAINS)
         if not matched_domain:
             supported = ", ".join(self.SUPPORTED_DOMAINS)
             return f"❌ Desteklenmeyen mağaza domaini. Desteklenenler:\n<code>{supported}</code>"
@@ -378,6 +379,16 @@ class TelegramBotService:
         success = self.db.add_custom_target(url=raw_url, category=category, target_price=target_price)
         if not success:
             return "⚠️ Bu URL zaten takip listenizde kayıtlı."
+
+        if self.engine and hasattr(self.engine, "products"):
+            lock = getattr(self.engine, "_state_lock", None)
+            item_obj = {"url": raw_url, "category": category, "notify_restock": True}
+            if lock:
+                with lock:
+                    if not any(isinstance(p, dict) and p.get("url") == raw_url for p in self.engine.products):
+                        self.engine.products.append(item_obj)
+            elif not any(isinstance(p, dict) and p.get("url") == raw_url for p in self.engine.products):
+                self.engine.products.append(item_obj)
 
         tp_str = f" (Hedef Tavan: <b>{self.notifier.format_price(target_price)}</b>)" if target_price else ""
         return (
@@ -407,8 +418,8 @@ class TelegramBotService:
                 "Örnek: <code>/alarm 7800x3d 13500</code>"
             )
 
-        keyword = args[0].strip()
-        price_str = args[1].replace(".", "").replace(",", ".").replace("TL", "").strip()
+        keyword = " ".join(args[:-1]).strip()
+        price_str = args[-1].replace(".", "").replace(",", ".").replace("TL", "").strip()
         try:
             price_val = float(price_str)
         except ValueError:
@@ -419,9 +430,21 @@ class TelegramBotService:
             "max_price": price_val,
             "label": f"{keyword.upper()} Avcısı",
         }
-        self._target_alerts.append(rule)
-        if self.engine and hasattr(self.engine, "target_alerts") and rule not in self.engine.target_alerts:
-            self.engine.target_alerts.append(rule)
+        if self.engine:
+            lock = getattr(self.engine, "_state_lock", None)
+            if lock:
+                with lock:
+                    if hasattr(self.engine, "_runtime_target_alerts") and rule not in self.engine._runtime_target_alerts:
+                        self.engine._runtime_target_alerts.append(rule)
+                    if hasattr(self.engine, "target_alerts") and rule not in self.engine.target_alerts:
+                        self.engine.target_alerts.append(rule)
+            else:
+                if hasattr(self.engine, "_runtime_target_alerts") and rule not in self.engine._runtime_target_alerts:
+                    self.engine._runtime_target_alerts.append(rule)
+                if hasattr(self.engine, "target_alerts") and rule not in self.engine.target_alerts:
+                    self.engine.target_alerts.append(rule)
+        elif rule not in self._fallback_target_alerts:
+            self._fallback_target_alerts.append(rule)
 
         return (
             "🎯 <b>Hedef Fiyat Avcısı Alarmı Kuruldu!</b>\n\n"
@@ -651,30 +674,33 @@ class TelegramBotService:
                 update_id = update.get("update_id", 0)
                 next_offset = max(next_offset, update_id + 1)
 
-                callback_query = update.get("callback_query")
-                if callback_query:
-                    self.process_callback_query(callback_query)
-                    continue
+                try:
+                    callback_query = update.get("callback_query")
+                    if callback_query:
+                        self.process_callback_query(callback_query)
+                        continue
 
-                message = update.get("message") or update.get("edited_message")
-                if not message:
-                    continue
+                    message = update.get("message") or update.get("edited_message")
+                    if not message:
+                        continue
 
-                chat = message.get("chat", {})
-                chat_id = chat.get("id")
-                text = message.get("text", "")
-                if not text or chat_id is None:
-                    continue
+                    chat = message.get("chat", {})
+                    chat_id = chat.get("id")
+                    text = message.get("text", "")
+                    if not text or chat_id is None:
+                        continue
 
-                # Process command
-                reply_text = self.handle_message(chat_id=chat_id, text=text)
-                if reply_text:
-                    cmd = text.strip().split()[0].lower().split("@")[0]
-                    # Suppress duplicate message UX bug for /grafik since chart photo is already sent with caption
-                    if cmd == "/grafik" and not (reply_text.startswith("❌") or reply_text.startswith("⚠️")):
-                        pass
-                    else:
-                        self.notifier.send_message(reply_text, parse_mode="HTML")
+                    # Process command
+                    reply_text = self.handle_message(chat_id=chat_id, text=text)
+                    if reply_text:
+                        cmd = text.strip().split()[0].lower().split("@")[0]
+                        # Suppress duplicate message UX bug for /grafik since chart photo is already sent with caption
+                        if cmd == "/grafik" and not (reply_text.startswith("❌") or reply_text.startswith("⚠️")):
+                            pass
+                        else:
+                            self.notifier.send_message(reply_text, parse_mode="HTML")
+                except Exception as u_err:
+                    logger.error(f"Telegram update ({update_id}) işlenirken hata: {u_err}")
 
             return next_offset
 

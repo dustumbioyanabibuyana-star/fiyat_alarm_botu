@@ -113,7 +113,8 @@ def analyze_discount(
         prior_history.append(h)
     prior_history.reverse()
 
-    recorded_prices: List[float] = [float(h["price"]) for h in valid_history]
+    baseline_history = prior_history if (exclude_current and len(prior_history) >= 3) else valid_history
+    recorded_prices: List[float] = [float(h["price"]) for h in baseline_history]
     if not recorded_prices:
         recorded_prices = [claimed_old_price, new_price]
 

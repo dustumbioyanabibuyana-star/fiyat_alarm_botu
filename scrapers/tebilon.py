@@ -22,12 +22,12 @@ except ImportError:
     HAS_CURL_CFFI = False
 
 try:
-    from .base import BaseScraper, ParsedProduct
+    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct
+        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
 
 logger = logging.getLogger("fiyat_alarm_botu.scrapers.tebilon")
 
@@ -65,7 +65,7 @@ class TebilonScraper(BaseScraper):
             **(headers or {}),
         }
 
-        if hasattr(requests.Session.get, "mock"):
+        if is_scraper_mocked(self):
             resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=15)
             resp.raise_for_status()
             return resp.text
@@ -75,7 +75,7 @@ class TebilonScraper(BaseScraper):
             last_err = None
             for attempt in range(1, 3):
                 try:
-                    resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
+                    resp = self.cffi_session.get(url, headers=req_headers, timeout=12)
                     if resp.status_code == 403 or "challenge-running" in resp.text:
                         next_profile = profiles[attempt % len(profiles)]
                         self.cffi_session = cffi_requests.Session(impersonate=next_profile)
@@ -169,11 +169,11 @@ class TebilonScraper(BaseScraper):
                 if (
                     "out-of-stock" in card_classes
                     or stock_attr == "0"
+                    or card.select_one(".out-of-stock, .stock-badge, .t-out-of-stock")
                     or "tükendi" in card_text
                     or "stokta yok" in card_text
                 ):
-                    if card.select_one(".out-of-stock, .stock-badge, .t-out-of-stock") or stock_attr == "0":
-                        is_in_stock = False
+                    is_in_stock = False
 
                 # Prices
                 old_elem = card.select_one(".oldPrice, .product-old-price, del")
@@ -184,8 +184,13 @@ class TebilonScraper(BaseScraper):
 
                 if old_elem and curr_elem:
                     try:
-                        normal_price = self.clean_price(old_elem.get_text())
-                        campaign_price = self.clean_price(curr_elem.get_text())
+                        n_p = self.clean_price(old_elem.get_text())
+                        c_p = self.clean_price(curr_elem.get_text())
+                        if c_p > 0 and n_p > c_p:
+                            normal_price = n_p
+                            campaign_price = c_p
+                        elif c_p > 0:
+                            normal_price = c_p
                     except Exception:
                         pass
                 elif curr_elem:
@@ -225,12 +230,14 @@ class TebilonScraper(BaseScraper):
         if not title_elem:
             return None
         title = title_elem.get_text(strip=True)
+        if not title or is_generic_category_title(title):
+            return None
 
         # Stock check
         is_in_stock = True
         stock_elem = soup.select_one(".out-of-stock, .t-out-of-stock")
         cart_btn = soup.select_one(".btn-add-to-cart, #btn-add-to-cart")
-        if stock_elem or (cart_btn and ("disabled" in cart_btn.get("class", []) or "tükendi" in cart_btn.get_text().lower() or "stokta yok" in cart_btn.get_text().lower())):
+        if stock_elem or (cart_btn and ("disabled" in cart_btn.get("class", []) or cart_btn.has_attr("disabled") or "tükendi" in cart_btn.get_text().lower() or "stokta yok" in cart_btn.get_text().lower())):
             is_in_stock = False
 
         # Prices
@@ -242,8 +249,13 @@ class TebilonScraper(BaseScraper):
 
         if old_elem and curr_elem:
             try:
-                normal_price = self.clean_price(old_elem.get_text())
-                campaign_price = self.clean_price(curr_elem.get_text())
+                n_p = self.clean_price(old_elem.get_text())
+                c_p = self.clean_price(curr_elem.get_text())
+                if c_p > 0 and n_p > c_p:
+                    normal_price = n_p
+                    campaign_price = c_p
+                elif c_p > 0:
+                    normal_price = c_p
             except Exception:
                 pass
         elif curr_elem:

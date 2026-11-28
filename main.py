@@ -9,8 +9,10 @@ import argparse
 import asyncio
 from contextlib import contextmanager
 from datetime import datetime
+import inspect
 import threading
 import logging
+from logging.handlers import RotatingFileHandler
 import json
 import os
 from pathlib import Path
@@ -396,6 +398,9 @@ class PriceTrackerEngine:
         dashboard_enabled: Optional[bool] = None,
     ) -> None:
         self.config_path = _resolve_file_path(config_path, "config.yaml")
+        self._state_lock = threading.RLock()
+        self._runtime_target_alerts: List[Dict[str, Any]] = []
+        self._bg_tasks: set = set()
         self._load_config(self.config_path)
         if dashboard_enabled is not None:
             self.dashboard_enabled = dashboard_enabled
@@ -520,26 +525,8 @@ class PriceTrackerEngine:
             engine=self,
         )
 
-        # Merge dynamically added targets from database
-        try:
-            custom_targets = self.db.get_custom_targets()
-            existing_urls = {p.get("url") if isinstance(p, dict) else str(p) for p in self.products}
-            for ct in custom_targets:
-                if ct["url"] not in existing_urls:
-                    self.products.append({
-                        "url": ct["url"],
-                        "category": ct.get("category") or "Özel Takip",
-                        "notify_restock": True,
-                    })
-                    existing_urls.add(ct["url"])
-                    if ct.get("target_price"):
-                        self.target_alerts.append({
-                            "keyword": ct["url"].split("/")[-1].replace(".html", "").replace("-", " "),
-                            "max_price": float(ct["target_price"]),
-                            "label": "Kullanıcı Hedefi",
-                        })
-        except Exception as e:
-            logger.debug(f"Özel takip hedefleri yüklenirken hata: {e}")
+        # Merge dynamically added targets from database and runtime alarms
+        self._merge_dynamic_targets()
 
         # Determine baseline status: if DB has 0 products, first run is a baseline seeding run
         total_products = self._get_product_count()
@@ -831,8 +818,12 @@ class PriceTrackerEngine:
         self.notify_on_restock_categories = bool(settings.get("notify_on_restock_categories", False))
         self.discovery_cycle_interval = int(settings.get("discovery_cycle_interval", 4))
 
-        # Target Alerts (Sniping / Avcı Kuralları)
-        self.target_alerts = config_data.get("target_alerts") or []
+        # Target Alerts (Sniping / Avcı Kuralları) — mutate in-place so TelegramBotService reference stays live
+        loaded_alerts = list(config_data.get("target_alerts") or [])
+        if not hasattr(self, "target_alerts") or not isinstance(self.target_alerts, list):
+            self.target_alerts = loaded_alerts
+        else:
+            self.target_alerts[:] = loaded_alerts
         if not hasattr(self, "_alerted_targets"):
             self._alerted_targets = set()
         self._cycle_seen_prices: Dict[str, float] = {}
@@ -847,16 +838,68 @@ class PriceTrackerEngine:
             self.priority_keywords = []
 
         # Tracked targets
-        self.categories = config_data.get("categories") or []
-        self.products = config_data.get("products") or []
+        self.categories = list(config_data.get("categories") or [])
+        self.products = list(config_data.get("products") or [])
+        if hasattr(self, "db") and self.db:
+            self._merge_dynamic_targets()
 
-        # Category-level custom discount thresholds (e.g. Fiyat Hatasi %70 kurali)
+        # Category-level custom discount thresholds (store-scoped to avoid cross-store category collisions like Amazon TV 70% vs Vatan TV)
         self.category_min_discounts: Dict[str, float] = {}
+        self.category_min_discounts_by_store: Dict[tuple, float] = {}
+        cats_with_override: Dict[str, float] = {}
+        cats_without_override: set = set()
         for cat_item in self.categories:
-            if isinstance(cat_item, dict) and "min_discount_percent" in cat_item:
-                c_name = str(cat_item.get("category", "")).strip().lower()
-                if c_name:
-                    self.category_min_discounts[c_name] = float(cat_item["min_discount_percent"])
+            if not isinstance(cat_item, dict):
+                continue
+            c_name = str(cat_item.get("category", "")).strip().lower()
+            c_url = str(cat_item.get("url", "")).strip()
+            if not c_name:
+                continue
+            if "min_discount_percent" in cat_item:
+                pct_val = float(cat_item["min_discount_percent"])
+                if c_url:
+                    store_l = self.get_store_label(c_url).lower()
+                    self.category_min_discounts_by_store[(store_l, c_name)] = pct_val
+                cats_with_override[c_name] = pct_val
+            else:
+                cats_without_override.add(c_name)
+
+        for c_name, pct_val in cats_with_override.items():
+            if c_name not in cats_without_override:
+                self.category_min_discounts[c_name] = pct_val
+
+    def _merge_dynamic_targets(self) -> None:
+        """Merges persistent DB custom_targets and runtime /alarm rules back into engine lists after config reload."""
+        lock = getattr(self, "_state_lock", None)
+        ctx = lock if lock is not None else contextmanager(lambda: (yield))()
+        with ctx:
+            try:
+                if hasattr(self, "db") and self.db:
+                    custom_targets = self.db.get_custom_targets()
+                    existing_urls = {p.get("url") if isinstance(p, dict) else str(p) for p in self.products}
+                    for ct in custom_targets:
+                        u = ct.get("url")
+                        if u and u not in existing_urls:
+                            self.products.append({
+                                "url": u,
+                                "category": ct.get("category") or "Özel Takip",
+                                "notify_restock": True,
+                            })
+                            existing_urls.add(u)
+                        if u and ct.get("target_price"):
+                            rule = {
+                                "keyword": u.split("/")[-1].replace(".html", "").replace("-", " "),
+                                "max_price": float(ct["target_price"]),
+                                "label": "Kullanıcı Hedefi",
+                            }
+                            if rule not in self.target_alerts:
+                                self.target_alerts.append(rule)
+            except Exception as e:
+                logger.debug(f"Özel takip hedefleri yüklenirken hata: {e}")
+
+            for rt_rule in getattr(self, "_runtime_target_alerts", []):
+                if rt_rule not in self.target_alerts:
+                    self.target_alerts.append(rt_rule)
 
     def is_priority_product(self, title: str, url: str, category: str = "") -> bool:
         """
@@ -953,9 +996,14 @@ class PriceTrackerEngine:
                     return (True, True)
                 return (False, True)
 
-        # Custom category-level minimum discount override (e.g. Fiyat Hatasi %70 kurali)
+        # Custom category-level minimum discount override (store-scoped first, then universal fallback)
         cat_lower = (category or "").strip().lower()
-        custom_min_pct = getattr(self, "category_min_discounts", {}).get(cat_lower)
+        store_lower = self.get_store_label(url).lower() if url else ""
+        custom_min_pct = None
+        if store_lower and cat_lower:
+            custom_min_pct = getattr(self, "category_min_discounts_by_store", {}).get((store_lower, cat_lower))
+        if custom_min_pct is None and cat_lower:
+            custom_min_pct = getattr(self, "category_min_discounts", {}).get(cat_lower)
         if custom_min_pct is None and url:
             url_clean = url.split("?")[0].rstrip("/")
             for c_item in getattr(self, "categories", []):
@@ -1175,9 +1223,15 @@ class PriceTrackerEngine:
         and triggers notifications according to threshold rules.
         """
         # Fetch previous record before upsert
+        state_lock = getattr(self, "_state_lock", None)
+        if state_lock is None:
+            state_lock = threading.RLock()
+            self._state_lock = state_lock
+
         old_prod = None
-        if hasattr(self, "_product_cache") and self._product_cache:
-            old_prod = self._product_cache.get(parsed.url)
+        with state_lock:
+            if hasattr(self, "_product_cache") and self._product_cache:
+                old_prod = self._product_cache.get(parsed.url)
         if old_prod is None:
             old_prod = self.db.get_product_by_url(parsed.url)
         old_price = float(old_prod["current_price"]) if old_prod else None
@@ -1186,6 +1240,7 @@ class PriceTrackerEngine:
 
         prod_category = category or (old_prod.get("category", "") if old_prod else "")
         url_lower = parsed.url.lower()
+        store_name = self.get_store_label(parsed.url)
 
         # Prevent flip-flopping across overlapping categories or carousel cards within the same cycle
         # Prevent false-positive accessories and universal non-hardware junk from polluting database
@@ -1213,12 +1268,14 @@ class PriceTrackerEngine:
                     seller=old_prod.get("seller"),
                 )
             self.db.update_last_checked(parsed.url)
-            stats["scanned_products"] += 1
+            with state_lock:
+                stats["scanned_products"] += 1
             return
 
         # Strict single-flight cycle deduplication
-        if parsed.url in self._cycle_seen_prices:
-            return
+        with state_lock:
+            if parsed.url in self._cycle_seen_prices:
+                return
 
         # Double-Layer Defense: Sanity cap on coupon discounts
         if parsed.coupon_discount is not None and parsed.coupon_discount > 0:
@@ -1231,9 +1288,8 @@ class PriceTrackerEngine:
                 parsed.coupon_discount = 0.0
                 parsed.coupon_description = ""
 
-        self._cycle_seen_prices[parsed.url] = parsed.effective_price
-
-        store_name = self.get_store_label(parsed.url)
+        with state_lock:
+            self._cycle_seen_prices[parsed.url] = parsed.effective_price
 
         # Extract hardware specification
         spec = extract_hardware_spec(parsed.title)
@@ -1484,9 +1540,22 @@ class PriceTrackerEngine:
                         parsed.effective_price,
                         old_price=old_price_val,
                     )
-                    if hasattr(self, "_product_cache") and self._product_cache is not None:
-                        self._product_cache[parsed.url] = self.db.get_product_by_url(parsed.url)
-                    stats["scanned_products"] += 1
+                    if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
+                        try:
+                            self.discord_notifier.send_hardware_drift(
+                                prod_to_send or parsed,
+                                old_spec,
+                                spec,
+                                changes,
+                                parsed.effective_price,
+                                old_price=old_price_val,
+                            )
+                        except Exception:
+                            pass
+                    with state_lock:
+                        if hasattr(self, "_product_cache") and self._product_cache is not None:
+                            self._product_cache[parsed.url] = self.db.get_product_by_url(parsed.url)
+                        stats["scanned_products"] += 1
                     return
 
         # Fast path: If product is already known and completely unchanged, avoid expensive SQLite lock contention
@@ -1499,9 +1568,10 @@ class PriceTrackerEngine:
             and abs((getattr(parsed, "coupon_discount", None) or 0.0) - (old_prod.get("coupon_discount") or 0.0)) < 0.01
             and (not old_prod.get("title") or parsed.title == old_prod.get("title"))
         ):
-            if hasattr(self, "_unchanged_urls") and self._unchanged_urls is not None:
-                self._unchanged_urls.append(parsed.url)
-            stats["scanned_products"] += 1
+            with state_lock:
+                if hasattr(self, "_unchanged_urls") and self._unchanged_urls is not None:
+                    self._unchanged_urls.append(parsed.url)
+                stats["scanned_products"] += 1
             return
 
         updated_row, is_new, is_price_drop = self.db.upsert_product(
@@ -1518,9 +1588,10 @@ class PriceTrackerEngine:
             coupon_description=getattr(parsed, "coupon_description", None),
             hardware_spec=spec,
         )
-        if hasattr(self, "_product_cache") and self._product_cache is not None:
-            self._product_cache[parsed.url] = updated_row
-        stats["scanned_products"] += 1
+        with state_lock:
+            if hasattr(self, "_product_cache") and self._product_cache is not None:
+                self._product_cache[parsed.url] = updated_row
+            stats["scanned_products"] += 1
 
         # 0. Check User-Defined Target / Sniping Alerts
         if self.target_alerts and parsed.effective_price > 0 and parsed.is_in_stock:
@@ -1625,11 +1696,24 @@ class PriceTrackerEngine:
                         old_price=old_peer_price,
                         new_price=parsed.effective_price,
                         is_lowest=True,
+                        is_glitch=True,
                         hardware_spec=spec,
                     )
+                    if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
+                        try:
+                            self.discord_notifier.send_price_drop(
+                                updated_row,
+                                old_price=old_peer_price,
+                                new_price=parsed.effective_price,
+                                is_lowest=True,
+                                is_glitch=True,
+                            )
+                        except Exception:
+                            pass
                     if hasattr(self.db, "record_alert"):
                         self.db.record_alert(updated_row["id"], parsed.effective_price)
-                    stats["price_drops"] += 1
+                    with state_lock:
+                        stats["price_drops"] += 1
                 else:
                     logger.info(f"[Yeni Ürün Taban Kaydı] {parsed.title} ({parsed.effective_price} TL)")
                     if self.notify_on_new_product:
@@ -1973,6 +2057,7 @@ class PriceTrackerEngine:
                 SELECT id, url, title, store, category, current_price, normal_price, campaign_price, is_in_stock, seller
                 FROM products
                 WHERE is_in_stock = 1
+                  AND COALESCE(is_muted, 0) = 0
                   AND (
                     LOWER(category) IN ('işlemci', 'islemci', 'ekran kartı', 'ekran karti', 'oyuncu monitörü', 'oyuncu monitoru', 'ram bellek', 'ram')
                     OR LOWER(title) LIKE '%7800x3d%'
@@ -2070,16 +2155,66 @@ class PriceTrackerEngine:
                             coupon_discount=parsed.coupon_discount,
                             coupon_description=parsed.coupon_description,
                         )
-                        if is_price_drop:
+                        if is_price_drop and not updated_row.get("is_muted"):
+                            old_p = float(item["current_price"] or 0.0)
+                            new_p = float(parsed.effective_price or 0.0)
+                            is_qual, is_vip = self.is_qualified_discount(
+                                title=updated_row.get("title") or item["title"],
+                                url=url,
+                                old_price=old_p,
+                                new_price=new_p,
+                                category=item.get("category", ""),
+                            )
+                            if not is_qual:
+                                return 1
+
+                            last_alert = self.db.get_last_alert(updated_row["id"]) if hasattr(self.db, "get_last_alert") else None
+                            if last_alert and last_alert.get("price") is not None and last_alert.get("alerted_at"):
+                                try:
+                                    elapsed_h = (datetime.now() - datetime.fromisoformat(str(last_alert["alerted_at"]))).total_seconds() / 3600.0
+                                    if new_p >= (float(last_alert["price"]) - 0.50) and elapsed_h < 6.0:
+                                        return 1
+                                except Exception:
+                                    pass
+
+                            fake_analysis = None
+                            try:
+                                if __package__:
+                                    from .analytics import analyze_discount
+                                else:
+                                    from analytics import analyze_discount
+                                fake_analysis = analyze_discount(
+                                    db=self.db,
+                                    product_id=updated_row["id"],
+                                    new_price=new_p,
+                                    claimed_old_price=old_p,
+                                )
+                            except Exception:
+                                pass
+
                             logger.info(
                                 f"🎟️ [KUPON YAKALANDI] {item['title']}: "
-                                f"{parsed.coupon_discount:,.2f} TL kupon! Net Fiyat: {parsed.effective_price:,.2f} TL"
+                                f"{parsed.coupon_discount:,.2f} TL kupon! Net Fiyat: {new_p:,.2f} TL"
                             )
                             self.notifier.send_price_drop(
                                 updated_row,
-                                old_price=item["current_price"],
-                                new_price=parsed.effective_price,
+                                old_price=old_p,
+                                new_price=new_p,
+                                fake_analysis=fake_analysis,
+                                is_vip=is_vip,
                             )
+                            if hasattr(self.db, "record_alert"):
+                                self.db.record_alert(updated_row["id"], new_p)
+                            if hasattr(self, "discord_notifier") and self.discord_notifier.is_configured():
+                                try:
+                                    self.discord_notifier.send_price_drop(
+                                        updated_row,
+                                        old_price=old_p,
+                                        new_price=new_p,
+                                        is_vip=is_vip,
+                                    )
+                                except Exception:
+                                    pass
                         return 1
                 except Exception as e:
                     self._record_circuit_breaker_error(url, e, latency_ms=http_latency_ms)
@@ -2187,7 +2322,11 @@ class PriceTrackerEngine:
                 self.circuit_breaker.record_success(url, latency_ms=http_latency_ms)
                 probe_resolved = True
 
-                products = active_scraper.parse_category_page(html)
+                sig_cat = inspect.signature(active_scraper.parse_category_page)
+                if "category" in sig_cat.parameters:
+                    products = active_scraper.parse_category_page(html, category=category_name)
+                else:
+                    products = active_scraper.parse_category_page(html)
                 stats["scanned_categories"] += 1
                 cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
                 for prod in products:
@@ -2523,6 +2662,8 @@ class PriceTrackerEngine:
                 with self.url_flight_guard(url, is_category=True) as acquired:
                     if not acquired:
                         logger.debug(f"[_scrape_category] URL baska bir gorevce cekiliyor, atlandi: {url}")
+                        if hasattr(self, "concurrency_tracker"):
+                            self.concurrency_tracker.task_aborted(domain)
                         if is_probe and not probe_resolved:
                             self.circuit_breaker.release_probe(url)
                             probe_resolved = True
@@ -2532,6 +2673,8 @@ class PriceTrackerEngine:
                         async with sem.acquire_context(priority=1):
                             if not is_probe and self.circuit_breaker.get_domain_state(url) == DomainCircuitBreaker.STATE_OPEN:
                                 logger.debug(f"[{store_label}] Devre kesici aktif (OPEN), kategori atlandi: {category_name or url}")
+                                if hasattr(self, "concurrency_tracker"):
+                                    self.concurrency_tracker.task_aborted(domain)
                                 completed_targets += 1
                                 self.ui.update_progress(
                                     store=store_label,
@@ -2572,7 +2715,13 @@ class PriceTrackerEngine:
                 if hasattr(self, "adaptive_scheduler"):
                     self.adaptive_scheduler.record_result(domain, latency_ms=http_latency_ms, is_success=True)
 
-                products = await loop.run_in_executor(executor, active_scraper.parse_category_page, html)
+                def _parse_cat():
+                    sig_cat = inspect.signature(active_scraper.parse_category_page)
+                    if "category" in sig_cat.parameters:
+                        return active_scraper.parse_category_page(html, category=category_name)
+                    return active_scraper.parse_category_page(html)
+
+                products = await loop.run_in_executor(executor, _parse_cat)
 
                 cat_notify_restock = bool(cat_item.get("notify_restock", self.notify_on_restock_categories)) if isinstance(cat_item, dict) else self.notify_on_restock_categories
                 stats["scanned_categories"] += 1
@@ -2687,6 +2836,8 @@ class PriceTrackerEngine:
                     async with sem.acquire_context(priority=1):
                         if not is_probe and self.circuit_breaker.get_domain_state(url) == DomainCircuitBreaker.STATE_OPEN:
                             logger.debug(f"[{store_label}] Devre kesici aktif (OPEN), ozel urun atlandi: {category_name or url}")
+                            if hasattr(self, "concurrency_tracker"):
+                                self.concurrency_tracker.task_aborted(domain)
                             completed_targets += 1
                             self.ui.update_progress(
                                 store=store_label,
@@ -2797,18 +2948,24 @@ class PriceTrackerEngine:
                         self.concurrency_tracker.record_processing_latency(proc_latency_ms)
 
                     # Progressive batch update of unchanged URLs
-                    if hasattr(self, "_unchanged_urls") and len(self._unchanged_urls) >= batch_flush_threshold:
-                        flush_batch = list(self._unchanged_urls)
-                        self._unchanged_urls.clear()
+                    flush_batch = None
+                    with getattr(self, "_state_lock", threading.RLock()):
+                        if hasattr(self, "_unchanged_urls") and len(self._unchanged_urls) >= batch_flush_threshold:
+                            flush_batch = list(self._unchanged_urls)
+                            self._unchanged_urls.clear()
+                    if flush_batch:
                         try:
                             await loop.run_in_executor(executor, self.db.batch_update_last_checked, flush_batch)
                         except Exception as e:
                             logger.debug(f"Aşamalı son kontrol güncelleme hatası: {e}")
 
             # Final flush of any remaining unchanged URLs
-            if hasattr(self, "_unchanged_urls") and self._unchanged_urls:
-                flush_batch = list(self._unchanged_urls)
-                self._unchanged_urls.clear()
+            flush_batch = None
+            with getattr(self, "_state_lock", threading.RLock()):
+                if hasattr(self, "_unchanged_urls") and self._unchanged_urls:
+                    flush_batch = list(self._unchanged_urls)
+                    self._unchanged_urls.clear()
+            if flush_batch:
                 try:
                     await loop.run_in_executor(executor, self.db.batch_update_last_checked, flush_batch)
                 except Exception as e:
@@ -2880,12 +3037,18 @@ class PriceTrackerEngine:
 
         if not was_baseline:
             try:
-                asyncio.create_task(asyncio.to_thread(self.inspect_priority_coupons, 15))
+                bg_task = asyncio.create_task(asyncio.to_thread(self.inspect_priority_coupons, 15))
+                if not hasattr(self, "_bg_tasks"):
+                    self._bg_tasks = set()
+                self._bg_tasks.add(bg_task)
+                bg_task.add_done_callback(self._bg_tasks.discard)
             except Exception as e:
                 logger.debug(f"Kupon arka plan kontrol hatası: {e}")
 
         try:
-            with open("durum.txt", "w", encoding="utf-8") as f:
+            durum_dir = os.path.dirname(os.path.abspath(self.config_path)) if getattr(self, "config_path", None) else str(Path(__file__).resolve().parent)
+            durum_path = os.path.join(durum_dir, "durum.txt")
+            with open(durum_path, "w", encoding="utf-8") as f:
                 f.write(
                     f"Son Tarama: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
                     f"Tarama Süresi: {elapsed:.1f} saniye\n"
@@ -2962,10 +3125,10 @@ class PriceTrackerEngine:
                 d = "other"
             if d not in domain_sessions:
                 try:
-                    domain_sessions[d] = AsyncSession(impersonate="chrome131", verify=False)
+                    domain_sessions[d] = AsyncSession(impersonate="chrome131")
                 except Exception:
                     try:
-                        domain_sessions[d] = AsyncSession(verify=False)
+                        domain_sessions[d] = AsyncSession()
                     except Exception:
                         domain_sessions[d] = None
             return domain_sessions[d]
@@ -3373,6 +3536,13 @@ class PriceTrackerEngine:
                     await tg_task
                 except (asyncio.CancelledError, Exception):
                     pass
+            for bg_t in list(getattr(self, "_bg_tasks", set())):
+                if not bg_t.done():
+                    bg_t.cancel()
+                    try:
+                        await bg_t
+                    except (asyncio.CancelledError, Exception):
+                        pass
             try:
                 self.stop_dashboard()
             except Exception:
@@ -3521,14 +3691,18 @@ def setup_colored_logging(level: int = logging.INFO) -> None:
     root_logger.handlers.clear()
     root_logger.addHandler(handler)
 
-    try:
-        file_handler = logging.FileHandler("bot.log", encoding="utf-8")
-        file_handler.setFormatter(
-            logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
-        )
-        root_logger.addHandler(file_handler)
-    except Exception:
-        pass
+    if "pytest" not in sys.modules and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            log_path = str(Path(__file__).resolve().parent / "bot.log")
+            file_handler = RotatingFileHandler(
+                log_path, maxBytes=10 * 1024 * 1024, backupCount=3, encoding="utf-8"
+            )
+            file_handler.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+            )
+            root_logger.addHandler(file_handler)
+        except Exception:
+            pass
 
 
 def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:

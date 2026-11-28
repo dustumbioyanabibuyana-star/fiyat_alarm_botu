@@ -42,14 +42,6 @@ def clean_singletons(tmp_path):
     yield cb
     cb.reset_all()
     cb.set_time_fn(time.time)
-    try:
-        import sqlite3
-        conn = sqlite3.connect("price_tracker.db")
-        conn.execute("DELETE FROM store_cooldowns")
-        conn.commit()
-        conn.close()
-    except Exception:
-        pass
 
 
 # --- Test 1: Product-only target updates scheduler and executed stats ---

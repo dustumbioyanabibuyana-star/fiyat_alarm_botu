@@ -10,6 +10,7 @@ Handles storage of products, price history, lowest price tracking, and price dro
 import os
 import re
 import sqlite3
+import threading
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple, Any, Union
 
@@ -99,10 +100,44 @@ def extract_canonical_store_id(url: str) -> Optional[str]:
     m = re.search(r'-p-(\d+)', url_clean, re.I)
     if m:
         return f"trendyol:{m.group(1)}"
-    # 7. Tebilon: -(\\d+)$ or /urun/...-(\\d+)
+    # 7. Tebilon: -(\d+)$ or /urun/...-(\d+)
     m = re.search(r'tebilon\.com/.*?-(?:p-)?(\d+)$', url_clean, re.I)
     if m:
         return f"tebilon:{m.group(1)}"
+    return None
+
+
+def _find_by_canonical_id(cursor: sqlite3.Cursor, canon_id: str) -> Optional[sqlite3.Row]:
+    """
+    Finds an existing product matching canonical store ID strictly within its own store domain
+    and exact canonical ID equality (preventing cross-store substring LIKE collisions).
+    """
+    if not canon_id or ":" not in canon_id:
+        return None
+    prefix, raw_id = canon_id.split(":", 1)
+    domain_hints = {
+        "itopya": "itopya.com",
+        "incehesap": "incehesap.com",
+        "gaminggen": "gaming.gen.tr",
+        "amazon": "amazon.",
+        "hepsiburada": "hepsiburada.com",
+        "trendyol": "trendyol.com",
+        "tebilon": "tebilon.com",
+    }
+    domain_hint = domain_hints.get(prefix)
+    if domain_hint:
+        cursor.execute(
+            "SELECT * FROM products WHERE url LIKE ? AND url LIKE ? ORDER BY id DESC",
+            (f"%{domain_hint}%", f"%{raw_id}%"),
+        )
+    else:
+        cursor.execute(
+            "SELECT * FROM products WHERE url LIKE ? ORDER BY id DESC",
+            (f"%{raw_id}%",),
+        )
+    for candidate in cursor.fetchall():
+        if extract_canonical_store_id(candidate["url"]) == canon_id:
+            return candidate
     return None
 
 
@@ -111,6 +146,7 @@ class Database:
 
     def __init__(self, db_path: str = "fiyat_alarm_botu/price_tracker.db") -> None:
         self.db_path = db_path
+        self._write_lock = threading.RLock()
         if self.db_path != ":memory:":
             abs_dir = os.path.dirname(os.path.abspath(self.db_path))
             if abs_dir:
@@ -122,7 +158,6 @@ class Database:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA busy_timeout = 30000;")
-        conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA synchronous = NORMAL;")
         conn.execute("PRAGMA cache_size = -64000;")
         conn.execute("PRAGMA temp_store = MEMORY;")
@@ -302,9 +337,7 @@ class Database:
             if not row:
                 canon_id = extract_canonical_store_id(url)
                 if canon_id:
-                    prefix, raw_id = canon_id.split(":", 1)
-                    cursor.execute("SELECT * FROM products WHERE url LIKE ? ORDER BY id DESC LIMIT 1", (f"%{raw_id}%",))
-                    row = cursor.fetchone()
+                    row = _find_by_canonical_id(cursor, canon_id)
             if not row:
                 return None
             res = dict(row)
@@ -314,15 +347,20 @@ class Database:
     def update_last_checked(self, url: str) -> None:
         """Updates last_checked_at timestamp for a product without modifying price or history."""
         now_str = datetime.now().isoformat()
-        with self._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("UPDATE products SET last_checked_at = ? WHERE url = ?", (now_str, url))
-            if cursor.rowcount == 0:
-                canon_id = extract_canonical_store_id(url)
-                if canon_id:
-                    prefix, raw_id = canon_id.split(":", 1)
-                    cursor.execute("UPDATE products SET last_checked_at = ?, url = ? WHERE url LIKE ?", (now_str, url, f"%{raw_id}%"))
-            conn.commit()
+        with self._write_lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("UPDATE products SET last_checked_at = ? WHERE url = ?", (now_str, url))
+                if cursor.rowcount == 0:
+                    canon_id = extract_canonical_store_id(url)
+                    if canon_id:
+                        matched = _find_by_canonical_id(cursor, canon_id)
+                        if matched is not None:
+                            cursor.execute(
+                                "UPDATE products SET last_checked_at = ? WHERE id = ?",
+                                (now_str, matched["id"]),
+                            )
+                conn.commit()
 
     def batch_update_last_checked(self, urls: List[str]) -> None:
         """Efficiently batch-updates last_checked_at timestamp for multiple products in a single transaction."""
@@ -420,181 +458,184 @@ class Database:
         else:
             serialized_spec = None
 
-        with self._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM products WHERE url = ?", (url,))
-            existing = cursor.fetchone()
+        with self._write_lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("BEGIN IMMEDIATE")
+                cursor.execute("SELECT * FROM products WHERE url = ?", (url,))
+                existing = cursor.fetchone()
 
-            if existing is None:
-                canon_id = extract_canonical_store_id(url)
-                if canon_id:
-                    prefix, raw_id = canon_id.split(":", 1)
-                    cursor.execute("SELECT * FROM products WHERE url LIKE ? ORDER BY id DESC LIMIT 1", (f"%{raw_id}%",))
-                    matched = cursor.fetchone()
-                    if matched is not None:
-                        # Existing product with mutated URL slug detected. Migrate URL in-place.
-                        cursor.execute("UPDATE products SET url = ? WHERE id = ?", (url, matched["id"]))
-                        conn.commit()
-                        existing = matched
+                if existing is None:
+                    canon_id = extract_canonical_store_id(url)
+                    if canon_id:
+                        matched = _find_by_canonical_id(cursor, canon_id)
+                        if matched is not None:
+                            try:
+                                # Existing product with mutated URL slug detected. Migrate URL in-place.
+                                cursor.execute("UPDATE products SET url = ? WHERE id = ?", (url, matched["id"]))
+                                existing = matched
+                            except sqlite3.IntegrityError:
+                                cursor.execute("SELECT * FROM products WHERE url = ?", (url,))
+                                existing = cursor.fetchone()
 
-            if existing is None:
-                is_new_product = True
-                is_price_drop = False
-                has_valid_price = bool(effective_price is not None and effective_price > 0)
-                lowest_price = effective_price if has_valid_price else 0.0
-                current_price = effective_price if has_valid_price else 0.0
-                spec_to_store = serialized_spec if serialized_spec is not None else ""
-
-                cursor.execute("""
-                    INSERT INTO products (
-                        url, store, seller, title, category,
-                        current_price, normal_price, campaign_price, campaign_name,
-                        lowest_price, is_in_stock, first_seen_at, last_checked_at,
-                        coupon_discount, coupon_description, hardware_spec
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    url, store, seller or "", title, category,
-                    current_price, normal_price, campaign_price, campaign_name,
-                    lowest_price, stock_int, now_str, now_str,
-                    c_disc_val, coupon_description or "", spec_to_store
-                ))
-                product_id = cursor.lastrowid
-
-                # Initial history record only if price is valid (> 0)
-                if has_valid_price:
-                    cursor.execute("""
-                        INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
-                        VALUES (?, ?, ?, ?)
-                    """, (product_id, effective_price, campaign_name, now_str))
-
-            else:
-                is_new_product = False
-                old_current_price = existing["current_price"]
-                old_lowest_price = existing["lowest_price"]
-                old_stock = existing["is_in_stock"]
-                product_id = existing["id"]
-                old_spec_raw = existing["hardware_spec"] if "hardware_spec" in existing.keys() and existing["hardware_spec"] is not None else ""
-                spec_to_store = serialized_spec if serialized_spec is not None else old_spec_raw
-
-                has_valid_price = bool(effective_price is not None and effective_price > 0)
-
-                # Ultra-fast path for completely unchanged products (99% of catalog in polling)
-                is_unchanged = (
-                    has_valid_price
-                    and old_current_price == effective_price
-                    and old_stock == stock_int
-                    and existing["normal_price"] == normal_price
-                    and existing["campaign_price"] == campaign_price
-                    and existing["campaign_name"] == campaign_name
-                    and (seller is None or existing["seller"] == seller)
-                    and (existing["coupon_discount"] or 0.0) == c_disc_val
-                    and (hardware_spec is None or old_spec_raw == serialized_spec)
-                )
-                if is_unchanged:
-                    cursor.execute(
-                        "UPDATE products SET last_checked_at = ? WHERE id = ?",
-                        (now_str, product_id)
-                    )
-                    conn.commit()
-                    updated_row = dict(existing)
-                    updated_row["last_checked_at"] = now_str
-                    updated_row["hardware_spec"] = _parse_hardware_spec(updated_row.get("hardware_spec"))
-                    return (updated_row, False, False)
-
-                if has_valid_price:
-                    is_price_drop = bool(
-                        old_current_price is not None
-                        and old_current_price > 0
-                        and effective_price < old_current_price
-                    )
-                    new_lowest_price = (
-                        min(old_lowest_price, effective_price)
-                        if (old_lowest_price is not None and old_lowest_price > 0)
-                        else effective_price
-                    )
-                    saved_current_price = effective_price
-                else:
+                if existing is None:
+                    is_new_product = True
                     is_price_drop = False
-                    new_lowest_price = old_lowest_price
-                    saved_current_price = (
-                        old_current_price
-                        if (old_current_price is not None and old_current_price > 0)
-                        else 0.0
-                    )
+                    has_valid_price = bool(effective_price is not None and effective_price > 0)
+                    lowest_price = effective_price if has_valid_price else 0.0
+                    current_price = effective_price if has_valid_price else 0.0
+                    spec_to_store = serialized_spec if serialized_spec is not None else ""
 
-                prod_category = category if category else existing["category"]
+                    cursor.execute("""
+                        INSERT INTO products (
+                            url, store, seller, title, category,
+                            current_price, normal_price, campaign_price, campaign_name,
+                            lowest_price, is_in_stock, first_seen_at, last_checked_at,
+                            coupon_discount, coupon_description, hardware_spec
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (
+                        url, store, seller or "", title, category,
+                        current_price, normal_price, campaign_price, campaign_name,
+                        lowest_price, stock_int, now_str, now_str,
+                        c_disc_val, coupon_description or "", spec_to_store
+                    ))
+                    product_id = cursor.lastrowid
 
-                cursor.execute("""
-                    UPDATE products SET
-                        title = ?,
-                        store = ?,
-                        category = ?,
-                        current_price = ?,
-                        normal_price = ?,
-                        campaign_price = ?,
-                        campaign_name = ?,
-                        lowest_price = ?,
-                        is_in_stock = ?,
-                        last_checked_at = ?,
-                        seller = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE seller END,
-                        coupon_discount = ?,
-                        coupon_description = ?,
-                        hardware_spec = ?
-                    WHERE id = ?
-                """, (
-                    title, store, prod_category,
-                    saved_current_price, normal_price, campaign_price, campaign_name,
-                    new_lowest_price, stock_int, now_str,
-                    seller, seller, seller,
-                    c_disc_val, coupon_description or "",
-                    spec_to_store,
-                    product_id
-                ))
-
-                # Record history only if valid price changed and avoid micro-flapping churn
-                if has_valid_price and effective_price != old_current_price:
-                    cutoff_str = (datetime.now() - timedelta(minutes=10)).isoformat()
-                    cursor.execute(
-                        "SELECT price FROM price_history WHERE product_id = ? AND recorded_at >= ? ORDER BY id DESC LIMIT 5",
-                        (product_id, cutoff_str)
-                    )
-                    recent_prices = [float(r["price"]) for r in cursor.fetchall()]
-                    should_record_history = not any(abs(effective_price - p) < 0.01 for p in recent_prices)
-
-                    if should_record_history:
+                    # Initial history record only if price is valid (> 0)
+                    if has_valid_price:
                         cursor.execute("""
                             INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
                             VALUES (?, ?, ?, ?)
                         """, (product_id, effective_price, campaign_name, now_str))
 
-            conn.commit()
+                else:
+                    is_new_product = False
+                    old_current_price = existing["current_price"]
+                    old_lowest_price = existing["lowest_price"]
+                    old_stock = existing["is_in_stock"]
+                    product_id = existing["id"]
+                    old_spec_raw = existing["hardware_spec"] if "hardware_spec" in existing.keys() and existing["hardware_spec"] is not None else ""
+                    spec_to_store = serialized_spec if serialized_spec is not None else old_spec_raw
 
-            if existing is not None:
-                updated_row = dict(existing)
-                updated_row["url"] = url
-                updated_row["title"] = title
-                updated_row["store"] = store
-                updated_row["category"] = prod_category
-                updated_row["current_price"] = saved_current_price
-                updated_row["normal_price"] = normal_price
-                updated_row["campaign_price"] = campaign_price
-                updated_row["campaign_name"] = campaign_name
-                updated_row["lowest_price"] = new_lowest_price
-                updated_row["is_in_stock"] = stock_int
-                updated_row["last_checked_at"] = now_str
-                if seller:
-                    updated_row["seller"] = seller
-                updated_row["coupon_discount"] = c_disc_val
-                updated_row["coupon_description"] = coupon_description or ""
-                updated_row["hardware_spec"] = _parse_hardware_spec(spec_to_store)
-                updated_row["last_alerted_price"] = existing["last_alerted_price"] if "last_alerted_price" in existing.keys() else None
-                updated_row["last_alerted_at"] = existing["last_alerted_at"] if "last_alerted_at" in existing.keys() else None
-            else:
-                cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
-                row = cursor.fetchone()
-                updated_row = dict(row) if row else {}
-                if "hardware_spec" in updated_row:
-                    updated_row["hardware_spec"] = _parse_hardware_spec(updated_row["hardware_spec"])
+                    has_valid_price = bool(effective_price is not None and effective_price > 0)
+
+                    # Ultra-fast path for completely unchanged products (99% of catalog in polling)
+                    is_unchanged = (
+                        has_valid_price
+                        and old_current_price == effective_price
+                        and old_stock == stock_int
+                        and existing["normal_price"] == normal_price
+                        and existing["campaign_price"] == campaign_price
+                        and existing["campaign_name"] == campaign_name
+                        and (seller is None or existing["seller"] == seller)
+                        and (existing["coupon_discount"] or 0.0) == c_disc_val
+                        and (hardware_spec is None or old_spec_raw == serialized_spec)
+                    )
+                    if is_unchanged:
+                        cursor.execute(
+                            "UPDATE products SET last_checked_at = ? WHERE id = ?",
+                            (now_str, product_id)
+                        )
+                        conn.commit()
+                        updated_row = dict(existing)
+                        updated_row["last_checked_at"] = now_str
+                        updated_row["hardware_spec"] = _parse_hardware_spec(updated_row.get("hardware_spec"))
+                        return (updated_row, False, False)
+
+                    if has_valid_price:
+                        is_price_drop = bool(
+                            old_current_price is not None
+                            and old_current_price > 0
+                            and effective_price < old_current_price
+                        )
+                        new_lowest_price = (
+                            min(old_lowest_price, effective_price)
+                            if (old_lowest_price is not None and old_lowest_price > 0)
+                            else effective_price
+                        )
+                        saved_current_price = effective_price
+                    else:
+                        is_price_drop = False
+                        new_lowest_price = old_lowest_price
+                        saved_current_price = (
+                            old_current_price
+                            if (old_current_price is not None and old_current_price > 0)
+                            else 0.0
+                        )
+
+                    prod_category = category if category else existing["category"]
+
+                    cursor.execute("""
+                        UPDATE products SET
+                            title = ?,
+                            store = ?,
+                            category = ?,
+                            current_price = ?,
+                            normal_price = ?,
+                            campaign_price = ?,
+                            campaign_name = ?,
+                            lowest_price = ?,
+                            is_in_stock = ?,
+                            last_checked_at = ?,
+                            seller = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE seller END,
+                            coupon_discount = ?,
+                            coupon_description = ?,
+                            hardware_spec = ?
+                        WHERE id = ?
+                    """, (
+                        title, store, prod_category,
+                        saved_current_price, normal_price, campaign_price, campaign_name,
+                        new_lowest_price, stock_int, now_str,
+                        seller, seller, seller,
+                        c_disc_val, coupon_description or "",
+                        spec_to_store,
+                        product_id
+                    ))
+
+                    # Record history only if valid price changed and avoid micro-flapping churn
+                    if has_valid_price and effective_price != old_current_price:
+                        cutoff_str = (datetime.now() - timedelta(minutes=10)).isoformat()
+                        cursor.execute(
+                            "SELECT price FROM price_history WHERE product_id = ? AND recorded_at >= ? ORDER BY id DESC LIMIT 5",
+                            (product_id, cutoff_str)
+                        )
+                        recent_prices = [float(r["price"]) for r in cursor.fetchall()]
+                        should_record_history = not any(abs(effective_price - p) < 0.01 for p in recent_prices)
+
+                        if should_record_history:
+                            cursor.execute("""
+                                INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
+                                VALUES (?, ?, ?, ?)
+                            """, (product_id, effective_price, campaign_name, now_str))
+
+                conn.commit()
+
+                if existing is not None:
+                    updated_row = dict(existing)
+                    updated_row["url"] = url
+                    updated_row["title"] = title
+                    updated_row["store"] = store
+                    updated_row["category"] = prod_category
+                    updated_row["current_price"] = saved_current_price
+                    updated_row["normal_price"] = normal_price
+                    updated_row["campaign_price"] = campaign_price
+                    updated_row["campaign_name"] = campaign_name
+                    updated_row["lowest_price"] = new_lowest_price
+                    updated_row["is_in_stock"] = stock_int
+                    updated_row["last_checked_at"] = now_str
+                    if seller:
+                        updated_row["seller"] = seller
+                    updated_row["coupon_discount"] = c_disc_val
+                    updated_row["coupon_description"] = coupon_description or ""
+                    updated_row["hardware_spec"] = _parse_hardware_spec(spec_to_store)
+                    updated_row["last_alerted_price"] = existing["last_alerted_price"] if "last_alerted_price" in existing.keys() else None
+                    updated_row["last_alerted_at"] = existing["last_alerted_at"] if "last_alerted_at" in existing.keys() else None
+                else:
+                    cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
+                    row = cursor.fetchone()
+                    updated_row = dict(row) if row else {}
+                    if "hardware_spec" in updated_row:
+                        updated_row["hardware_spec"] = _parse_hardware_spec(updated_row["hardware_spec"])
 
         return (updated_row, is_new_product, is_price_drop)
 
@@ -624,72 +665,76 @@ class Database:
 
         now_str = datetime.now().isoformat()
 
-        with self._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT id, current_price, lowest_price FROM products WHERE url = ?", (url,))
-            row = cursor.fetchone()
-            if not row:
-                canon_id = extract_canonical_store_id(url)
-                if canon_id:
-                    prefix, raw_id = canon_id.split(":", 1)
-                    cursor.execute("SELECT id, current_price, lowest_price FROM products WHERE url LIKE ? ORDER BY id DESC LIMIT 1", (f"%{raw_id}%",))
-                    row = cursor.fetchone()
-                    if row is not None:
-                        cursor.execute("UPDATE products SET url = ? WHERE id = ?", (url, row["id"]))
-                        conn.commit()
-            if not row:
-                return False
+        with self._write_lock:
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT id, current_price, lowest_price FROM products WHERE url = ?", (url,))
+                row = cursor.fetchone()
+                if not row:
+                    canon_id = extract_canonical_store_id(url)
+                    if canon_id:
+                        matched = _find_by_canonical_id(cursor, canon_id)
+                        if matched is not None:
+                            try:
+                                cursor.execute("UPDATE products SET url = ? WHERE id = ?", (url, matched["id"]))
+                                conn.commit()
+                                row = matched
+                            except sqlite3.IntegrityError:
+                                cursor.execute("SELECT id, current_price, lowest_price FROM products WHERE url = ?", (url,))
+                                row = cursor.fetchone()
+                if not row:
+                    return False
 
-            product_id = row["id"]
+                product_id = row["id"]
 
-            if reset_lowest and new_price is not None:
-                new_price_float = float(new_price)
-                # Purge prior price history for this product on hardware drift
-                cursor.execute("DELETE FROM price_history WHERE product_id = ?", (product_id,))
+                if reset_lowest and new_price is not None:
+                    new_price_float = float(new_price)
+                    # Purge prior price history for this product on hardware drift
+                    cursor.execute("DELETE FROM price_history WHERE product_id = ?", (product_id,))
 
-                if new_title:
+                    if new_title:
+                        cursor.execute("""
+                            UPDATE products
+                            SET hardware_spec = ?,
+                                title = ?,
+                                current_price = ?,
+                                lowest_price = ?,
+                                last_checked_at = ?
+                            WHERE id = ?
+                        """, (spec_str, str(new_title), new_price_float, new_price_float, now_str, product_id))
+                    else:
+                        cursor.execute("""
+                            UPDATE products
+                            SET hardware_spec = ?,
+                                current_price = ?,
+                                lowest_price = ?,
+                                last_checked_at = ?
+                            WHERE id = ?
+                        """, (spec_str, new_price_float, new_price_float, now_str, product_id))
+
                     cursor.execute("""
-                        UPDATE products
-                        SET hardware_spec = ?,
-                            title = ?,
-                            current_price = ?,
-                            lowest_price = ?,
-                            last_checked_at = ?
-                        WHERE id = ?
-                    """, (spec_str, str(new_title), new_price_float, new_price_float, now_str, product_id))
+                        INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
+                        VALUES (?, ?, ?, ?)
+                    """, (product_id, new_price_float, "DONANIM_GUNCELLEMESI_TABAN", now_str))
                 else:
-                    cursor.execute("""
-                        UPDATE products
-                        SET hardware_spec = ?,
-                            current_price = ?,
-                            lowest_price = ?,
-                            last_checked_at = ?
-                        WHERE id = ?
-                    """, (spec_str, new_price_float, new_price_float, now_str, product_id))
+                    if new_title:
+                        cursor.execute("""
+                            UPDATE products
+                            SET hardware_spec = ?,
+                                title = ?,
+                                last_checked_at = ?
+                            WHERE id = ?
+                        """, (spec_str, str(new_title), now_str, product_id))
+                    else:
+                        cursor.execute("""
+                            UPDATE products
+                            SET hardware_spec = ?,
+                                last_checked_at = ?
+                            WHERE id = ?
+                        """, (spec_str, now_str, product_id))
 
-                cursor.execute("""
-                    INSERT INTO price_history (product_id, price, campaign_name, recorded_at)
-                    VALUES (?, ?, ?, ?)
-                """, (product_id, new_price_float, "DONANIM_GUNCELLEMESI_TABAN", now_str))
-            else:
-                if new_title:
-                    cursor.execute("""
-                        UPDATE products
-                        SET hardware_spec = ?,
-                            title = ?,
-                            last_checked_at = ?
-                        WHERE id = ?
-                    """, (spec_str, str(new_title), now_str, product_id))
-                else:
-                    cursor.execute("""
-                        UPDATE products
-                        SET hardware_spec = ?,
-                            last_checked_at = ?
-                        WHERE id = ?
-                    """, (spec_str, now_str, product_id))
-
-            conn.commit()
-            return True
+                conn.commit()
+                return True
 
     def find_peer_benchmark(
         self,
@@ -1048,14 +1093,6 @@ class Database:
             cursor = conn.cursor()
             cursor.execute("SELECT category, COUNT(id) as cnt FROM products WHERE category IS NOT NULL AND category != '' GROUP BY category ORDER BY cnt DESC")
             return {row["category"]: row["cnt"] for row in cursor.fetchall()}
-
-    def get_product_count(self) -> int:
-        """Returns exact count of products in the database using fast SQL aggregate."""
-        with self._get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(id) FROM products")
-            row = cursor.fetchone()
-            return row[0] if row else 0
 
     def checkpoint_wal(self) -> None:
         """Executes a WAL checkpoint to truncate WAL and SHM journal buffers."""

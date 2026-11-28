@@ -18,9 +18,9 @@ try:
     from .base import BaseScraper, ParsedProduct, is_generic_category_title, is_scraper_mocked
 except (ImportError, ValueError):
     try:
-        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked
+        from scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title, is_scraper_mocked
     except (ImportError, ValueError):
-        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title, is_scraper_mocked
 
 
 class VatanScraper(BaseScraper):
@@ -63,7 +63,7 @@ class VatanScraper(BaseScraper):
         last_err = None
         for attempt in range(1, 3):
             try:
-                resp = self.cffi_session.get(url, headers=req_headers, timeout=12, verify=False)
+                resp = self.cffi_session.get(url, headers=req_headers, timeout=12)
                 if resp.status_code == 403 or "Bakımdayız" in resp.text:
                     raise ConnectionError("Vatan Bilgisayar geçici Cloudflare 403 / bakım blokajında.")
                 resp.raise_for_status()
@@ -73,7 +73,7 @@ class VatanScraper(BaseScraper):
             except Exception as e:
                 last_err = e
                 try:
-                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=10, verify=False)
+                    resp = self.session.get(url, headers={**self.DEFAULT_HEADERS, **(headers or {})}, timeout=10)
                     if resp.status_code == 403 or "Bakımdayız" in resp.text:
                         raise ConnectionError("Vatan Bilgisayar geçici Cloudflare 403 / bakım blokajında.")
                     resp.raise_for_status()
@@ -104,7 +104,7 @@ class VatanScraper(BaseScraper):
         last_err = None
         for attempt in range(1, 3):
             try:
-                resp = await session.get(url, headers=req_headers, timeout=12, verify=False)
+                resp = await session.get(url, headers=req_headers, timeout=12)
                 if resp.status_code == 403 or "Bakımdayız" in resp.text:
                     raise ConnectionError("Vatan Bilgisayar geçici Cloudflare 403 / bakım blokajında.")
                 resp.raise_for_status()

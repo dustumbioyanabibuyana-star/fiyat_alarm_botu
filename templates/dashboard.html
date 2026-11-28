@@ -83,30 +83,57 @@
             }
         }
 
+        // --- XSS Defense Helpers ---
+        function escapeHtml(val) {
+            return String(val ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function safeHttpUrl(url) {
+            try {
+                const raw = String(url ?? '').trim();
+                const parsed = new URL(raw, window.location.origin);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    return parsed.href;
+                }
+            } catch (e) {}
+            return '#';
+        }
+
         // --- Gaming Mode Controller ---
         let isGamingMode = {% if gaming_mode.active %}true{% else %}false{% endif %};
 
         async function toggleGamingMode() {
-            if (isGamingMode) {
-                const res = await fetch('/api/gaming-mode', { method: 'DELETE' });
-                const data = await res.json();
-                if (data.success) {
-                    isGamingMode = false;
-                    updateGamingUI(false, 0);
-                    showToast('Normal tarama moduna dönüldü', 'info');
+            try {
+                if (isGamingMode) {
+                    const res = await fetch('/api/gaming-mode', { method: 'DELETE' });
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    const data = await res.json();
+                    if (data.success) {
+                        isGamingMode = false;
+                        updateGamingUI(false, 0);
+                        showToast('Normal tarama moduna dönüldü', 'info');
+                    }
+                } else {
+                    const res = await fetch('/api/gaming-mode', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({ duration_minutes: 60 })
+                    });
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    const data = await res.json();
+                    if (data.success) {
+                        isGamingMode = true;
+                        updateGamingUI(true, data.remaining_minutes || 60);
+                        showToast('Oyun modu 60 dakika için aktif edildi', 'warning');
+                    }
                 }
-            } else {
-                const res = await fetch('/api/gaming-mode', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ duration_minutes: 60 })
-                });
-                const data = await res.json();
-                if (data.success) {
-                    isGamingMode = true;
-                    updateGamingUI(true, data.remaining_minutes || 60);
-                    showToast('Oyun modu 60 dakika için aktif edildi', 'warning');
-                }
+            } catch (e) {
+                showToast('Oyun modu değiştirilemedi', 'warning');
             }
         }
 
@@ -191,30 +218,33 @@
                 let latText = s.latency_sample_count === 0 ? '—' : `${Math.round(s.p50_latency_ms)} / ${Math.round(s.p95_latency_ms)}ms`;
                 let reasonHtml = '';
                 if (s.circuit_open_reason) {
-                    reasonHtml = `<div class="mt-2 text-[10px] text-rose-300/90 bg-rose-500/10 border border-rose-500/20 px-2 py-1 rounded truncate" title="${s.circuit_open_reason}">${s.circuit_open_reason}</div>`;
+                    const safeReason = escapeHtml(s.circuit_open_reason);
+                    reasonHtml = `<div class="mt-2 text-[10px] text-rose-300/90 bg-rose-500/10 border border-rose-500/20 px-2 py-1 rounded truncate" title="${safeReason}">${safeReason}</div>`;
                 } else if (s.parser_error_count > 0) {
-                    reasonHtml = `<div class="mt-2 text-[10px] text-slate-400 bg-slate-900/60 border border-slate-800/50 px-2 py-0.5 rounded truncate">Parser Hatası: ${s.parser_error_count}</div>`;
+                    reasonHtml = `<div class="mt-2 text-[10px] text-slate-400 bg-slate-900/60 border border-slate-800/50 px-2 py-0.5 rounded truncate">Parser Hatası: ${Number(s.parser_error_count) || 0}</div>`;
                 }
 
                 let schedBadge = '';
                 if (s.adaptive_scheduler) {
-                    const sm = s.adaptive_scheduler.schedule_mode || 'NORMAL';
-                    const si = s.adaptive_scheduler.current_interval_sec || 180;
+                    const sm = escapeHtml(s.adaptive_scheduler.schedule_mode || 'NORMAL');
+                    const si = Number(s.adaptive_scheduler.current_interval_sec) || 180;
                     let sColor = 'bg-blue-500/15 text-blue-400 border-blue-500/30';
-                    if (sm === 'FAST') sColor = 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30';
-                    else if (sm === 'CONSERVATIVE') sColor = 'bg-amber-500/15 text-amber-400 border-amber-500/30';
-                    else if (sm === 'DEGRADED') sColor = 'bg-purple-500/15 text-purple-400 border-purple-500/30';
+                    if (s.adaptive_scheduler.schedule_mode === 'FAST') sColor = 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30';
+                    else if (s.adaptive_scheduler.schedule_mode === 'CONSERVATIVE') sColor = 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+                    else if (s.adaptive_scheduler.schedule_mode === 'DEGRADED') sColor = 'bg-purple-500/15 text-purple-400 border-purple-500/30';
                     schedBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold font-mono ${sColor}">Ritim: ${sm} (${si}s)</span>`;
                 }
 
+                const safeDomainId = escapeHtml(String(s.domain || '').replace(/[^a-zA-Z0-9_-]/g, '-'));
+                const safeStoreName = escapeHtml(s.store_name || s.domain);
                 html += `
-                    <div id="sh-card-${s.domain.replace(/\./g, '-')}" class="relative overflow-hidden rounded-xl bg-slate-950/60 border ${cardBorder} p-3.5 flex flex-col justify-between transition-all duration-200">
+                    <div id="sh-card-${safeDomainId}" class="relative overflow-hidden rounded-xl bg-slate-950/60 border ${cardBorder} p-3.5 flex flex-col justify-between transition-all duration-200">
                         <div>
                             <div class="flex items-center justify-between gap-2 mb-1">
-                                <span class="font-bold text-sm text-white truncate">${s.store_name || s.domain}</span>
+                                <span class="font-bold text-sm text-white truncate">${safeStoreName}</span>
                                 <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${badgeClass} shrink-0">
                                     <span class="w-1.5 h-1.5 rounded-full ${dotClass}"></span>
-                                    <span>${badgeText}</span>
+                                    <span>${escapeHtml(badgeText)}</span>
                                 </span>
                             </div>
                             <div class="flex items-center gap-2 mb-2">
@@ -259,6 +289,31 @@
         }
 
         setInterval(updateStoreHealth, 5000);
+
+        setInterval(async () => {
+            try {
+                const res = await fetch('/api/stats');
+                if (!res.ok) return;
+                const data = await res.json();
+                const deals = Array.isArray(data.top_discounts) ? data.top_discounts.length : 0;
+                const elDeals = document.getElementById('stat-deals');
+                if (elDeals) elDeals.innerText = String(deals);
+                if (deals > lastDealsCount) {
+                    playDealChime();
+                }
+                lastDealsCount = deals;
+                const elCycle = document.getElementById('stat-cycle-time');
+                if (elCycle && data.adaptive_scheduling) {
+                    const intervals = Object.values(data.adaptive_scheduling)
+                        .map(x => Number(x && x.current_interval_sec))
+                        .filter(x => Number.isFinite(x) && x > 0);
+                    if (intervals.length > 0) {
+                        const avg = Math.round(intervals.reduce((a, b) => a + b, 0) / intervals.length);
+                        elCycle.innerText = avg + 's';
+                    }
+                }
+            } catch (e) {}
+        }, 15000);
 
         setInterval(async () => {
             try {
@@ -344,7 +399,10 @@
                     ? '<svg class="w-4 h-4 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>'
                     : '<svg class="w-4 h-4 text-blue-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="16" y2="12"/><line x1="12" x2="12.01" y1="8" y2="8"/></svg>');
             
-            toast.innerHTML = `${iconSvg}<span>${message}</span>`;
+            toast.innerHTML = iconSvg;
+            const msgSpan = document.createElement('span');
+            msgSpan.textContent = String(message ?? '');
+            toast.appendChild(msgSpan);
             container.appendChild(toast);
             requestAnimationFrame(() => {
                 toast.classList.remove('translate-y-4', 'opacity-0');
@@ -511,17 +569,21 @@
                 }
 
                 const storeBadgeCls = getStoreBadgeClass(p.store);
-                const safeTitle = (p.title || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+                const safeStore = escapeHtml(p.store);
+                const safeTitle = escapeHtml(p.title);
+                const safeCategory = escapeHtml(p.category);
+                const safeUrl = escapeHtml(safeHttpUrl(p.url));
+                const safeId = Number(p.id) || 0;
 
                 tr.innerHTML = `
                     <td class="px-4 py-3.5 whitespace-nowrap">
-                        <span class="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${storeBadgeCls}">${p.store}</span>
+                        <span class="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border ${storeBadgeCls}">${safeStore}</span>
                     </td>
                     <td class="px-4 py-3.5">
-                        <a href="${p.url}" target="_blank" class="font-semibold text-slate-100 hover:text-blue-400 transition-colors line-clamp-1 group-hover:text-blue-300">
-                            ${p.title}
+                        <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="font-semibold text-slate-100 hover:text-blue-400 transition-colors line-clamp-1 group-hover:text-blue-300">
+                            ${safeTitle}
                         </a>
-                        ${p.category ? `<span class="inline-flex items-center text-xs text-slate-500 font-medium mt-0.5">${p.category}</span>` : ''}
+                        ${p.category ? `<span class="inline-flex items-center text-xs text-slate-500 font-medium mt-0.5">${safeCategory}</span>` : ''}
                     </td>
                     <td class="px-4 py-3.5 whitespace-nowrap">
                         ${priceHtml}
@@ -540,11 +602,11 @@
                         `}
                     </td>
                     <td class="px-4 py-3.5 whitespace-nowrap text-right space-x-2">
-                        <button onclick="openChart(${p.id}, '${safeTitle}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-blue-300 hover:text-blue-200 rounded-xl border border-slate-700/80 transition shadow-sm active:scale-95">
+                        <button type="button" data-chart-id="${safeId}" data-chart-title="${safeTitle}" class="chart-open-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-blue-300 hover:text-blue-200 rounded-xl border border-slate-700/80 transition shadow-sm active:scale-95">
                             <svg class="w-3.5 h-3.5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3v18h18M18 9l-5 5-4-4-6 6"/></svg>
                             Grafik
                         </button>
-                        <a href="${p.url}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white rounded-xl border border-blue-500/30 hover:border-blue-500 transition shadow-sm active:scale-95">
+                        <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white rounded-xl border border-blue-500/30 hover:border-blue-500 transition shadow-sm active:scale-95">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/></svg>
                             Git
                         </a>
@@ -553,6 +615,13 @@
                 tbody.appendChild(tr);
             });
         }
+
+        document.addEventListener('click', (e) => {
+            const btn = e.target.closest('.chart-open-btn');
+            if (btn) {
+                openChart(btn.dataset.chartId, btn.dataset.chartTitle || '');
+            }
+        });
 
         function refreshData() {
             window.location.reload();
@@ -718,7 +787,7 @@
             <div class="relative overflow-hidden rounded-2xl bg-slate-900/70 border border-slate-800/80 backdrop-blur-md p-5 shadow-lg shadow-black/20 group hover:border-slate-700/80 transition-all duration-300">
                 <div class="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-violet-500/50 to-transparent"></div>
                 <div class="flex items-center justify-between">
-                    <span class="text-xs font-semibold text-slate-400">Ortalama Döngü Süresi</span>
+                    <span class="text-xs font-semibold text-slate-400">Tarama Ritmi</span>
                     <div class="w-8 h-8 rounded-xl bg-violet-500/10 border border-violet-500/20 flex items-center justify-center">
                         <svg class="w-4 h-4 text-violet-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                             <line x1="10" x2="14" y1="2" y2="2"></line>
@@ -727,7 +796,7 @@
                         </svg>
                     </div>
                 </div>
-                <p class="text-2xl md:text-3xl font-extrabold text-violet-400 mt-2 font-mono tabular-nums tracking-tight">~70s</p>
+                <p id="stat-cycle-time" class="text-2xl md:text-3xl font-extrabold text-violet-400 mt-2 font-mono tabular-nums tracking-tight">Adaptif</p>
             </div>
         </div>
 
@@ -939,7 +1008,7 @@
                                 <span class="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border {{ badge_cls }}">{{ p.store }}</span>
                             </td>
                             <td class="px-4 py-3.5">
-                                <a href="{{ p.url }}" target="_blank" class="font-semibold text-slate-100 hover:text-blue-400 transition-colors line-clamp-1 group-hover:text-blue-300">
+                                <a href="{{ p.url if p.url and (p.url.startswith('http://') or p.url.startswith('https://')) else '#' }}" target="_blank" rel="noopener noreferrer" class="font-semibold text-slate-100 hover:text-blue-400 transition-colors line-clamp-1 group-hover:text-blue-300">
                                     {{ p.title }}
                                 </a>
                                 {% if p.category %}
@@ -983,13 +1052,13 @@
                                 {% endif %}
                             </td>
                             <td class="px-4 py-3.5 whitespace-nowrap text-right space-x-2">
-                                <button onclick="openChart({{ p.id }}, '{{ p.title|replace('\'', '\\\'')|replace('\"', '&quot;') }}')" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-blue-300 hover:text-blue-200 rounded-xl border border-slate-700/80 transition shadow-sm active:scale-95">
+                                <button type="button" data-chart-id="{{ p.id }}" data-chart-title="{{ p.title }}" class="chart-open-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-blue-300 hover:text-blue-200 rounded-xl border border-slate-700/80 transition shadow-sm active:scale-95">
                                     <svg class="w-3.5 h-3.5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M3 3v18h18M18 9l-5 5-4-4-6 6"/>
                                     </svg>
                                     Grafik
                                 </button>
-                                <a href="{{ p.url }}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white rounded-xl border border-blue-500/30 hover:border-blue-500 transition shadow-sm active:scale-95">
+                                <a href="{{ p.url if p.url and (p.url.startswith('http://') or p.url.startswith('https://')) else '#' }}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white rounded-xl border border-blue-500/30 hover:border-blue-500 transition shadow-sm active:scale-95">
                                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
                                         <path stroke-linecap="round" stroke-linejoin="round" d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"/>
                                     </svg>

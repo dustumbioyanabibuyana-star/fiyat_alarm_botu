@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import threading
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
@@ -245,6 +246,13 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
         output = io.StringIO()
         output.write('\ufeff')
         writer = csv.writer(output, delimiter=';')
+
+        def _csv_safe(val: Any) -> str:
+            s = str(val or "")
+            if s.startswith(("=", "+", "-", "@", "\t", "\r")):
+                return "'" + s
+            return s
+
         writer.writerow([
             "ID", "Magaza", "Urun Basligi", "Kategori",
             "Guncel Fiyat (TL)", "Normal Fiyat (TL)", "Kampanya Fiyati (TL)",
@@ -253,16 +261,16 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
         for p in all_products:
             writer.writerow([
                 p.get("id"),
-                p.get("store") or "Diger",
-                p.get("title") or "",
-                p.get("category") or "",
+                _csv_safe(p.get("store") or "Diger"),
+                _csv_safe(p.get("title") or ""),
+                _csv_safe(p.get("category") or ""),
                 f"{p.get('current_price') or 0:.2f}".replace('.', ','),
                 f"{p.get('normal_price') or 0:.2f}".replace('.', ','),
                 f"{p.get('campaign_price') or 0:.2f}".replace('.', ',') if p.get('campaign_price') else "",
                 f"{p.get('coupon_discount') or 0:.2f}".replace('.', ',') if p.get('coupon_discount') else "",
                 "Stokta" if p.get("is_in_stock") else "Tukendi",
                 p.get("last_checked_at") or "",
-                p.get("url") or "",
+                _csv_safe(p.get("url") or ""),
             ])
         csv_bytes = output.getvalue().encode('utf-8-sig')
         return Response(
@@ -271,24 +279,40 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
             headers={"Content-Disposition": "attachment; filename=fiyat_alarm_urunler.csv"}
         )
 
+    def _is_valid_http_url(u: str) -> bool:
+        try:
+            parsed = urlparse(u)
+            return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+        except Exception:
+            return False
+
     @app.post("/api/bulk-add")
     async def bulk_add(req: BulkAddRequest):
         added = 0
         failed = 0
         for raw_u in req.urls:
             u = raw_u.strip()
-            if not u or not u.startswith("http"):
+            if not u or not _is_valid_http_url(u):
                 failed += 1
                 continue
             success = db.add_custom_target(url=u, category=req.category or "Toplu Ekleme", target_price=req.target_price)
             if success:
                 added += 1
                 if engine and hasattr(engine, "products"):
-                    engine.products.append({
-                        "url": u,
-                        "category": req.category or "Toplu Ekleme",
-                        "notify_restock": True,
-                    })
+                    lock = getattr(engine, "_state_lock", None)
+                    if lock:
+                        with lock:
+                            engine.products.append({
+                                "url": u,
+                                "category": req.category or "Toplu Ekleme",
+                                "notify_restock": True,
+                            })
+                    else:
+                        engine.products.append({
+                            "url": u,
+                            "category": req.category or "Toplu Ekleme",
+                            "notify_restock": True,
+                        })
             else:
                 failed += 1
         return {"success": True, "added": added, "failed": failed, "total": len(req.urls)}
@@ -296,8 +320,8 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
     @app.post("/api/add")
     async def add_target(req: AddTargetRequest):
         url_clean = req.url.strip()
-        if not url_clean:
-            raise HTTPException(status_code=400, detail="Geçersiz URL")
+        if not url_clean or not _is_valid_http_url(url_clean):
+            raise HTTPException(status_code=400, detail="Geçersiz URL: Yalnızca http:// ve https:// bağlantıları kabul edilir.")
 
         success = db.add_custom_target(
             url=url_clean,
@@ -307,17 +331,30 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
 
         if engine:
             try:
-                engine.products.append({
+                lock = getattr(engine, "_state_lock", None)
+                slug_kw = urlparse(url_clean).path.strip("/").split("/")[-1].replace(".html", "").replace("-", " ").strip()
+                item_obj = {
                     "url": url_clean,
                     "category": req.category or "Özel Takip",
                     "notify_restock": True,
-                })
+                }
+                alert_obj = None
                 if req.target_price:
-                    engine.target_alerts.append({
-                        "keyword": url_clean,
+                    alert_obj = {
+                        "keyword": slug_kw or url_clean,
+                        "url": url_clean,
                         "max_price": req.target_price,
                         "label": "Web Panel Takibi",
-                    })
+                    }
+                if lock:
+                    with lock:
+                        engine.products.append(item_obj)
+                        if alert_obj:
+                            engine.target_alerts.append(alert_obj)
+                else:
+                    engine.products.append(item_obj)
+                    if alert_obj:
+                        engine.target_alerts.append(alert_obj)
             except Exception as e:
                 logger.debug(f"Engine listesine eklenirken hata: {e}")
 

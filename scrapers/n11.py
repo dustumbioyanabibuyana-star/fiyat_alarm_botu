@@ -5,9 +5,12 @@ from typing import List, Optional
 from bs4 import BeautifulSoup
 
 try:
-    from .base import BaseScraper, ParsedProduct, is_scraper_mocked
+    from .base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
 except (ImportError, ValueError):
-    from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked
+    try:
+        from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
+    except (ImportError, ValueError):
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_generic_category_title
 
 logger = logging.getLogger("fiyat_alarm_botu.n11")
 
@@ -70,6 +73,14 @@ class N11Scraper(BaseScraper):
 
             title_el = card.select_one(".productName, .proName, h3")
             title = title_el.get_text(strip=True) if title_el else ""
+            if not title or is_generic_category_title(title):
+                continue
+
+            card_text_lower = card.get_text(" ", strip=True).lower()
+            is_in_stock = not (
+                bool(card.select_one(".outOfStock, .btn-out-of-stock, [data-stock='0']"))
+                or any(t in card_text_lower for t in ["tükendi", "stokta yok", "gelince haber ver"])
+            )
 
             price_el = card.select_one(".newPrice ins, .newPrice, .priceDetail ins, .price")
             if not price_el:
@@ -84,10 +95,10 @@ class N11Scraper(BaseScraper):
             products.append(
                 ParsedProduct(
                     url=url,
-                    title=title or "N11 Ürünü",
+                    title=title,
                     normal_price=price,
                     campaign_price=None,
-                    is_in_stock=True,
+                    is_in_stock=is_in_stock,
                 )
             )
 
@@ -110,29 +121,29 @@ class N11Scraper(BaseScraper):
             elif soup.title:
                 title = soup.title.get_text(strip=True).split("-")[0].strip()
 
-        if not title:
+        if not title or is_generic_category_title(title):
             return None
 
         # 2. Price Extraction
         normal_price = 0.0
         campaign_price = None
 
-        price_match = (
-            re.search(r'"lowPrice":"([0-9.]+)"', html)
-            or re.search(r'"price":"([0-9.]+)"', html)
-            or re.search(r'data-price="([0-9.]+)"', html)
-        )
-        if price_match:
+        price_elem = soup.select_one(".newPrice ins, .priceDetail .newPrice, .unf-p-detail-price, ins")
+        if price_elem:
             try:
-                normal_price = float(price_match.group(1))
+                normal_price = self.clean_price(price_elem.get_text())
             except Exception:
                 pass
 
         if normal_price <= 0:
-            price_elem = soup.select_one(".newPrice ins, .priceDetail .newPrice, .unf-p-detail-price, ins")
-            if price_elem:
+            price_match = (
+                re.search(r'"lowPrice"\s*:\s*"?([0-9.,]+)"?', html)
+                or re.search(r'data-price="([0-9.,]+)"', html)
+                or re.search(r'"price"\s*:\s*"?([0-9.,]+)"?', html)
+            )
+            if price_match:
                 try:
-                    normal_price = self.clean_price(price_elem.get_text())
+                    normal_price = self.clean_price(price_match.group(1))
                 except Exception:
                     pass
 
@@ -143,7 +154,7 @@ class N11Scraper(BaseScraper):
         is_in_stock = True
         out_elem = soup.select_one(".outOfStock, .btn-out-of-stock, [data-stock='0']")
         cart_btn = soup.select_one(".btnAddBasket, .addBasketBtn")
-        if out_elem or (cart_btn and "disabled" in cart_btn.get("class", [])):
+        if out_elem or (cart_btn and (cart_btn.has_attr("disabled") or "disabled" in cart_btn.get("class", []))):
             is_in_stock = False
 
         # 4. Seller

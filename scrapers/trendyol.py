@@ -8,7 +8,10 @@ from bs4 import BeautifulSoup
 try:
     from .base import BaseScraper, ParsedProduct, is_generic_category_title, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
 except (ImportError, ValueError):
-    from scrapers.base import BaseScraper, ParsedProduct, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
+    try:
+        from scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
+    except (ImportError, ValueError):
+        from fiyat_alarm_botu.scrapers.base import BaseScraper, ParsedProduct, is_generic_category_title, is_scraper_mocked, is_accessory_for_category, is_valid_category_product
 
 logger = logging.getLogger("fiyat_alarm_botu.trendyol")
 

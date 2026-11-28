@@ -97,6 +97,12 @@ class TelegramNotifier:
         if safe_cut < cutoff // 2:
             safe_cut = cutoff
 
+        # Avoid slicing inside an open HTML tag (<a href="...">)
+        last_lt = text[:safe_cut].rfind("<")
+        last_gt = text[:safe_cut].rfind(">")
+        if last_lt > last_gt:
+            safe_cut = last_lt
+
         truncated = text[:safe_cut]
 
         # Balance common open tags
@@ -274,6 +280,18 @@ class TelegramNotifier:
                     logger.info("Telegram notification sent successfully.")
                     return True
 
+                if response.status_code == 429 and attempt < max_retries:
+                    retry_after = self.retry_delay * attempt
+                    try:
+                        retry_after = float(response.json().get("parameters", {}).get("retry_after", retry_after))
+                    except Exception:
+                        try:
+                            retry_after = float(response.headers.get("Retry-After", retry_after))
+                        except Exception:
+                            pass
+                    time.sleep(min(max(retry_after, 0.5), 10.0))
+                    continue
+
                 logger.error(
                     f"Telegram API returned status {response.status_code}: {response.text}"
                 )
@@ -370,6 +388,17 @@ class TelegramNotifier:
                 if response.status_code == 200:
                     logger.info("Telegram photo sent successfully.")
                     return True
+                if response.status_code == 429 and attempt < max_retries:
+                    retry_after = self.retry_delay * attempt
+                    try:
+                        retry_after = float(response.json().get("parameters", {}).get("retry_after", retry_after))
+                    except Exception:
+                        try:
+                            retry_after = float(response.headers.get("Retry-After", retry_after))
+                        except Exception:
+                            pass
+                    time.sleep(min(max(retry_after, 0.5), 10.0))
+                    continue
                 logger.error(f"Telegram sendPhoto returned status {response.status_code}: {response.text}")
                 return False
             except Exception as e:
@@ -536,7 +565,7 @@ class TelegramNotifier:
         # Wooting and universal installment logic
         inst_text = info.get("installment_text")
         if inst_text:
-            price_section += f"\n💳 <b>Taksit:</b> {inst_text}"
+            price_section += f"\n💳 <b>Taksit:</b> {html.escape(str(inst_text), quote=False)}"
         elif "wooting" in info["title"].lower():
             st_lower = store.lower()
             if "n11" in st_lower:
@@ -861,9 +890,12 @@ class TelegramNotifier:
                 keyboard.append(spec_sub_row)
 
         # Final Row (En Altta): Store link (Ergonomic mobile thumb reach)
-        keyboard.append([
-            {"text": button_text, "url": product_url}
-        ])
+        from urllib.parse import urlparse
+        parsed_btn = urlparse(str(product_url or "").strip())
+        if parsed_btn.scheme in ("http", "https") and parsed_btn.netloc:
+            keyboard.append([
+                {"text": button_text, "url": product_url}
+            ])
 
         return {"inline_keyboard": keyboard}
 

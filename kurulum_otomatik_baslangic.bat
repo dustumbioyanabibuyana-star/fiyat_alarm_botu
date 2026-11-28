@@ -11,12 +11,14 @@ echo.
 set "SCRIPT_DIR=%~dp0"
 set "VBS_PATH=%SCRIPT_DIR%run_silent.vbs"
 set "STARTUP_DIR=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
-set "SHORTCUT_PATH=%STARTUP_DIR%\FiyatAlarmBotu_Sessiz.vbs"
+set "LEGACY_VBS_PATH=%STARTUP_DIR%\FiyatAlarmBotu_Sessiz.vbs"
+set "SHORTCUT_PATH=%STARTUP_DIR%\FiyatAlarmBotu.lnk"
 
 echo [*] Hedef Klasor: %STARTUP_DIR%
 
-:: Startup klasorune run_silent.vbs kopyala / bagla
-copy /y "%VBS_PATH%" "%SHORTCUT_PATH%" >nul
+:: Eski kopyalanmis VBS varsa temizle, calisma dizinli kisayol olustur
+if exist "%LEGACY_VBS_PATH%" del /f /q "%LEGACY_VBS_PATH%" >nul 2>nul
+powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $sc = $ws.CreateShortcut('%SHORTCUT_PATH%'); $sc.TargetPath = '%VBS_PATH%'; $sc.WorkingDirectory = '%SCRIPT_DIR%'; $sc.Save()" >nul 2>nul
 
 if %errorlevel% equ 0 (
     echo.

@@ -21,8 +21,10 @@ from urllib.parse import quote_plus
 
 try:
     from curl_cffi import requests
+    HAS_CURL_CFFI = True
 except ImportError:
     import requests  # type: ignore
+    HAS_CURL_CFFI = False
 
 from bs4 import BeautifulSoup
 
@@ -228,7 +230,9 @@ def parse_akakce_search_html(
             if cand_brand and cand_brand.lower() != source_brand.lower():
                 continue
             cand_first = re.split(r'[\s/_-]+', item_title.strip())[0].lower() if item_title else ""
-            if cand_first and cand_first != source_brand.lower() and len(cand_first) >= 3:
+            apple_aliases = {"macbook", "imac", "ipad", "iphone", "airpods", "mac", "apple"}
+            is_apple_alias = source_brand.lower() == "apple" and cand_first in apple_aliases
+            if cand_first and cand_first != source_brand.lower() and len(cand_first) >= 3 and not is_apple_alias:
                 if source_brand.lower() not in item_title_lower:
                     continue
 
@@ -250,7 +254,9 @@ def parse_akakce_search_html(
             if not code_matched:
                 continue
 
-        seller_count = _extract_seller_count(raw_price) or _extract_seller_count(li.get_text())
+        seller_count = _extract_seller_count(raw_price)
+        if not re.search(r'\+?\d+\s*(?:F[İI]YAT|sat[ıi]c[ıi])', raw_price or "", re.IGNORECASE):
+            seller_count = _extract_seller_count(li.get_text())
 
         if href.startswith("/"):
             direct_url = f"https://www.akakce.com{href}"
@@ -403,12 +409,10 @@ def verify_product_price(
             "Accept-Language": "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
         }
 
-        resp = requests.get(
-            search_url,
-            headers=headers,
-            impersonate="chrome124",
-            timeout=timeout
-        )
+        req_kwargs: Dict[str, Any] = {"headers": headers, "timeout": timeout}
+        if HAS_CURL_CFFI:
+            req_kwargs["impersonate"] = "chrome124"
+        resp = requests.get(search_url, **req_kwargs)
 
         if resp.status_code != 200 or not resp.text:
             logger.debug(f"[AkakceVerifier] Arama basarisiz (HTTP {resp.status_code}): {search_query}")
