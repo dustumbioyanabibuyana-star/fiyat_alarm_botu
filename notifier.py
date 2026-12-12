@@ -33,6 +33,13 @@ except (ImportError, ValueError):
 logger = logging.getLogger(__name__)
 
 
+def _mask_secrets(text: str) -> str:
+    """Masks Telegram bot tokens or Discord webhooks before writing to logs."""
+    s = re.sub(r"(https://api\.telegram\.org/bot)\d+:[A-Za-z0-9_-]+", r"\1***", str(text or ""))
+    s = re.sub(r"\b\d{8,11}:[A-Za-z0-9_-]{25,}\b", "***TOKEN***", s)
+    return s
+
+
 def _safe_price(val: Any) -> Optional[float]:
     """Safely converts price to positive float, returning None for non-numeric, zero, or negative values."""
     try:
@@ -293,13 +300,13 @@ class TelegramNotifier:
                     continue
 
                 logger.error(
-                    f"Telegram API returned status {response.status_code}: {response.text}"
+                    f"Telegram API returned status {response.status_code}: {_mask_secrets(response.text)}"
                 )
                 return False
             except Exception as e:
                 if attempt < max_retries:
                     logger.warning(
-                        f"Telegram API bağlantı hatası ({e}). {attempt}/{max_retries} deneme. Yeniden deneniyor..."
+                        f"Telegram API bağlantı hatası ({_mask_secrets(str(e))}). {attempt}/{max_retries} deneme. Yeniden deneniyor..."
                     )
                     time.sleep(self.retry_delay * attempt)
                     if self._custom_session:
@@ -308,7 +315,7 @@ class TelegramNotifier:
                         except Exception:
                             pass
                 else:
-                    logger.error(f"Failed to communicate with Telegram API: {e}")
+                    logger.error(f"Failed to communicate with Telegram API: {_mask_secrets(str(e))}")
                     return False
         return False
 
@@ -399,11 +406,11 @@ class TelegramNotifier:
                             pass
                     time.sleep(min(max(retry_after, 0.5), 10.0))
                     continue
-                logger.error(f"Telegram sendPhoto returned status {response.status_code}: {response.text}")
+                logger.error(f"Telegram sendPhoto returned status {response.status_code}: {_mask_secrets(response.text)}")
                 return False
             except Exception as e:
                 if attempt < max_retries:
-                    logger.warning(f"Telegram photo bağlantı hatası ({e}). {attempt}/{max_retries} deneme. Yeniden deneniyor...")
+                    logger.warning(f"Telegram photo bağlantı hatası ({_mask_secrets(str(e))}). {attempt}/{max_retries} deneme. Yeniden deneniyor...")
                     time.sleep(self.retry_delay * attempt)
                     if self._custom_session:
                         try:
@@ -411,7 +418,7 @@ class TelegramNotifier:
                         except Exception:
                             pass
                 else:
-                    logger.error(f"Failed to communicate with Telegram API (sendPhoto): {e}")
+                    logger.error(f"Failed to communicate with Telegram API (sendPhoto): {_mask_secrets(str(e))}")
                     return False
         return False
 
@@ -450,7 +457,7 @@ class TelegramNotifier:
                 resp = self.session.post(endpoint, json=payload, timeout=10)
             return resp.status_code == 200
         except Exception as e:
-            logger.error(f"Telegram editMessageReplyMarkup error: {e}")
+            logger.error(f"Telegram editMessageReplyMarkup error: {_mask_secrets(str(e))}")
             return False
 
     @staticmethod

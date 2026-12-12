@@ -4,14 +4,17 @@ Provides local browser monitoring, product search, live charts, and target manag
 Runs non-blockingly as a background daemon thread.
 """
 
+import ipaddress
 import logging
+import os
 from pathlib import Path
+import secrets
 import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 import uvicorn
@@ -46,10 +49,46 @@ class AddTargetRequest(BaseModel):
     category: Optional[str] = ""
 
 
-def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
-    """Factory creating configured FastAPI dashboard application."""
-    app = FastAPI(title="Fiyat Alarm Botu Dashboard", docs_url="/docs", redoc_url=None)
+def create_app(db: Database, engine: Optional[Any] = None, auth_token: Optional[str] = None) -> FastAPI:
+    """Factory creating configured FastAPI dashboard application with security hardening."""
+    app = FastAPI(
+        title="Fiyat Alarm Botu Dashboard",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+    expected_token = (auth_token if auth_token is not None else os.environ.get("DASHBOARD_AUTH_TOKEN", "")).strip()
+    local_origins = {"127.0.0.1", "localhost", "::1", "testserver"}
+
+    @app.middleware("http")
+    async def security_guard_middleware(request: Request, call_next):
+        origin = request.headers.get("origin") or request.headers.get("referer")
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and origin:
+            try:
+                orig_host = (urlparse(origin).hostname or "").lower()
+            except Exception:
+                orig_host = ""
+            req_host = (request.url.hostname or "").lower()
+            if orig_host and orig_host not in local_origins and orig_host != req_host:
+                return JSONResponse(status_code=403, content={"detail": "Cross-origin istek reddedildi."})
+
+        if expected_token and (request.url.path.startswith("/api/") or request.method in ("POST", "PUT", "PATCH", "DELETE")):
+            auth_hdr = request.headers.get("authorization", "")
+            bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+            api_key = request.headers.get("x-api-key", "").strip()
+            provided = bearer or api_key
+            if not provided or not secrets.compare_digest(provided, expected_token):
+                return JSONResponse(status_code=401, content={"detail": "Yetkisiz erişim."})
+
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     def _fetch_store_health_payload() -> Dict[str, Any]:
         cb = DomainCircuitBreaker()
@@ -282,7 +321,20 @@ def create_app(db: Database, engine: Optional[Any] = None) -> FastAPI:
     def _is_valid_http_url(u: str) -> bool:
         try:
             parsed = urlparse(u)
-            return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                return False
+            host = (parsed.hostname or "").strip().lower().rstrip(".")
+            if not host or "." not in host:
+                return False
+            if host in ("localhost", "ip6-localhost") or host.endswith((".local", ".internal", ".localhost")):
+                return False
+            # Reject all IP literals (loopback, private, link-local, metadata 169.254.x.x, etc.)
+            try:
+                ipaddress.ip_address(host)
+                return False
+            except ValueError:
+                pass
+            return True
         except Exception:
             return False
 
@@ -371,6 +423,17 @@ def start_dashboard_background(
 ) -> Optional[threading.Thread]:
     """Launches FastAPI web dashboard as a daemon thread with ephemeral port support and graceful error handling."""
     try:
+        host_norm = (host or "127.0.0.1").strip()
+        allow_remote = os.environ.get("DASHBOARD_ALLOW_REMOTE", "").strip().lower() in ("1", "true", "yes")
+        auth_tok = os.environ.get("DASHBOARD_AUTH_TOKEN", "").strip()
+        if host_norm not in ("127.0.0.1", "localhost", "::1"):
+            if not (allow_remote and auth_tok):
+                logger.warning(
+                    f"Güvenlik uyarısı: Web paneli '{host_norm}' adresi yerine '127.0.0.1' ile sınırlandırıldı "
+                    "(uzak erişim için DASHBOARD_ALLOW_REMOTE=true ve DASHBOARD_AUTH_TOKEN gerekir)."
+                )
+                host = "127.0.0.1"
+
         import socket
         if port == 0:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:

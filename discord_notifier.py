@@ -5,10 +5,20 @@ Dispatches rich embedded price drops, glitch alerts, restocks, and target hits t
 
 from datetime import datetime, timezone
 import logging
+import re
+import time
 from typing import Any, Dict, List, Optional, Union
 import requests
 
 logger = logging.getLogger("fiyat_alarm_botu.discord_notifier")
+
+
+def _mask_secrets(text: str) -> str:
+    return re.sub(
+        r"(https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/)[A-Za-z0-9_-]+",
+        r"\1***",
+        str(text or ""),
+    )
 
 
 class DiscordNotifier:
@@ -137,13 +147,13 @@ class DiscordNotifier:
                             retry_after = 1.0
                     time.sleep(min(max(retry_after, 0.2), 10.0))
                     continue
-                logger.warning(f"Discord webhook hatası (HTTP {resp.status_code}): {resp.text}")
+                logger.warning(f"Discord webhook hatası (HTTP {resp.status_code}): {_mask_secrets(resp.text)}")
                 return False
             except Exception as e:
                 if attempt < max_retries:
                     time.sleep(0.5 * attempt)
                     continue
-                logger.debug(f"Discord webhook gönderilemedi: {e}")
+                logger.debug(f"Discord webhook gönderilemedi: {_mask_secrets(str(e))}")
                 return False
         return False
 

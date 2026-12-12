@@ -14,5 +14,8 @@ durum.txt
 *.corrupted_*
 price_tracker.db
 config.yaml
+.env
+.env.*
+!.env.example
 .venv/
 .gemini/

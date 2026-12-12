@@ -47,6 +47,12 @@ except (ImportError, ValueError):
 logger = logging.getLogger("fiyat_alarm_botu.telegram_bot")
 
 
+def _mask_secrets(text: str) -> str:
+    """Masks Telegram bot tokens before writing exception details to logs."""
+    s = re.sub(r"(https://api\.telegram\.org/bot)\d+:[A-Za-z0-9_-]+", r"\1***", str(text or ""))
+    return re.sub(r"\b\d{8,11}:[A-Za-z0-9_-]{25,}\b", "***TOKEN***", s)
+
+
 class TelegramBotService:
     """Handles incoming Telegram messages, commands, and interactive bot operations."""
 
@@ -487,7 +493,7 @@ class TelegramBotService:
                 resp = self.polling_session.post(url, json=payload, timeout=8)
             return resp.status_code == 200
         except Exception as e:
-            logger.debug(f"answerCallbackQuery error: {e}")
+            logger.debug(f"answerCallbackQuery error: {_mask_secrets(str(e))}")
             return False
 
     def edit_message_reply_markup(
@@ -513,7 +519,7 @@ class TelegramBotService:
                 resp = self.polling_session.post(url, json=payload, timeout=8)
             return resp.status_code == 200
         except Exception as e:
-            logger.debug(f"editMessageReplyMarkup error: {e}")
+            logger.debug(f"editMessageReplyMarkup error: {_mask_secrets(str(e))}")
             return False
 
     def _toggle_mute_button(self, callback_query: Dict[str, Any], prod_id: int, is_muted: bool) -> None:
@@ -700,12 +706,12 @@ class TelegramBotService:
                         else:
                             self.notifier.send_message(reply_text, parse_mode="HTML")
                 except Exception as u_err:
-                    logger.error(f"Telegram update ({update_id}) işlenirken hata: {u_err}")
+                    logger.error(f"Telegram update ({update_id}) işlenirken hata: {_mask_secrets(str(u_err))}")
 
             return next_offset
 
         except Exception as e:
-            logger.debug(f"Telegram polling error: {e}")
+            logger.debug(f"Telegram polling error: {_mask_secrets(str(e))}")
             return offset
 
     async def run_listener_async(self, stop_event: Optional[asyncio.Event] = None) -> None:
@@ -718,5 +724,5 @@ class TelegramBotService:
             try:
                 offset = await asyncio.to_thread(self.poll_updates_once, offset)
             except Exception as e:
-                logger.debug(f"Error in async Telegram listener: {e}")
+                logger.debug(f"Error in async Telegram listener: {_mask_secrets(str(e))}")
             await asyncio.sleep(1.0)

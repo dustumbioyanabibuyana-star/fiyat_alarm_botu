@@ -24,10 +24,6 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Union
 from urllib.parse import urlparse
 import warnings
-import urllib3
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
 
 # Ensure repository root is in sys.path so scripts can be run from any directory
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -759,6 +755,33 @@ class PriceTrackerEngine:
             return self.gaming_gen_scraper
         return self.vatan_scraper
 
+    def _load_dotenv_near(self, base_ref: Path) -> None:
+        """Loads key=value pairs from .env into os.environ without overwriting existing env vars."""
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        candidates = []
+        base_dir = base_ref if base_ref.is_dir() else base_ref.parent
+        candidates.append(base_dir / ".env")
+        proj_dir = Path(__file__).resolve().parent
+        if proj_dir / ".env" not in candidates:
+            candidates.append(proj_dir / ".env")
+        for env_path in candidates:
+            if not env_path.is_file():
+                continue
+            try:
+                for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip().strip('"').strip("'")
+                    if key and key not in os.environ:
+                        os.environ[key] = val
+                break
+            except Exception as e:
+                logger.debug(f".env dosyası okunamadı ({env_path}): {e}")
+
     def _load_config(self, config_path: str) -> None:
         """Loads configuration from YAML file or falls back to safe defaults."""
         config_data: Dict[str, Any] = {}
@@ -788,21 +811,30 @@ class PriceTrackerEngine:
         else:
             logger.warning(f"Yapılandırma dosyası bulunamadı ({config_path}). Varsayılan ayarlar kullanılacak.")
 
-        # Telegram settings
+        # Telegram settings (.env / environment variables take precedence over YAML)
+        self._load_dotenv_near(target_path if target_path.exists() else Path(__file__).resolve())
         tg_cfg = config_data.get("telegram") or {}
-        self.telegram_bot_token = str(tg_cfg.get("bot_token") or "")
-        self.telegram_chat_id = str(tg_cfg.get("chat_id") or "")
+        yaml_token = str(tg_cfg.get("bot_token") or "").strip()
+        if "YOUR_" in yaml_token.upper() or "BURAYA" in yaml_token.upper():
+            yaml_token = ""
+        yaml_chat = str(tg_cfg.get("chat_id") or "").strip()
+        if "YOUR_" in yaml_chat.upper() or "BURAYA" in yaml_chat.upper():
+            yaml_chat = ""
+        self.telegram_bot_token = (os.environ.get("TELEGRAM_BOT_TOKEN") or yaml_token).strip()
+        self.telegram_chat_id = (os.environ.get("TELEGRAM_CHAT_ID") or yaml_chat).strip()
 
         # Discord settings
         discord_cfg = config_data.get("discord") or {}
-        self.discord_webhook_url = str(discord_cfg.get("webhook_url") or "")
-        self.discord_enabled = bool(discord_cfg.get("enabled", False))
+        self.discord_webhook_url = (os.environ.get("DISCORD_WEBHOOK_URL") or str(discord_cfg.get("webhook_url") or "")).strip()
+        env_disc = os.environ.get("DISCORD_ENABLED", "").strip().lower()
+        self.discord_enabled = (env_disc in ("1", "true", "yes")) if env_disc else bool(discord_cfg.get("enabled", False))
 
         # Web dashboard settings
         dash_cfg = config_data.get("web_dashboard") or {}
         self.dashboard_enabled = bool(dash_cfg.get("enabled", False))
-        self.dashboard_host = str(dash_cfg.get("host") or "127.0.0.1")
-        self.dashboard_port = int(dash_cfg.get("port") or 8080)
+        self.dashboard_host = (os.environ.get("WEB_DASHBOARD_HOST") or str(dash_cfg.get("host") or "127.0.0.1")).strip()
+        env_port = os.environ.get("WEB_DASHBOARD_PORT", "").strip()
+        self.dashboard_port = int(env_port) if env_port.isdigit() else int(dash_cfg.get("port") or 8080)
 
         # General engine settings
         settings = config_data.get("settings") or {}
